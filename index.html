@@ -64,6 +64,8 @@ let traceStart = 0;
 let rec = null, recChunks = [], recOn = false;
 let running = false;
 let playEnd = 0;                      // playback bleed guard: detector sleeps until this +250ms
+let hits = 0, hitDone = false;        // matched sings toward the gate; hitDone locks one match
+const NEED = 3;                       // correct sings required before the gate opens
 const TOL = 50;                      // cents vicinity
 const HOLD = 1000;                   // ms to clear
 
@@ -130,6 +132,7 @@ async function playNote(m) {
   await ensureAudio();
   playEnd = performance.now() + 1400;  // speaker->mic bleed must not count as a match
   loop._last = 0;                      // hold timer starts fresh after playback
+  hitDone = false;                     // a fresh playback re-arms the next match
   const t0 = ac.currentTime + 0.02;
   const g = ac.createGain(); g.connect(ac.destination);
   g.gain.setValueAtTime(0, t0);
@@ -158,13 +161,13 @@ function newTarget() {
   for (let m = LO; m <= HI; m++) pool.push(m);
   let m = pool[Math.floor(Math.random() * pool.length)];
   if (target === m && pool.length > 1) m = pool[(pool.indexOf(m) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
-  target = m; cleared = false; holdMs = 0; trace = []; traceStart = performance.now();
+  target = m; cleared = false; holdMs = 0; hits = 0; hitDone = false; trace = []; traceStart = performance.now();
   $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready');
   $('sameBtn').disabled = false;
-  fb('Sing ' + nm(m) + ' — match it and hold ~1 second.', '');
+  fb('Sing ' + nm(m) + ' — match it ' + NEED + ' times to open the gate.', '');
   playNote(m);
 }
-function replay() { if (target != null) { cleared = false; holdMs = 0; $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready'); fb('Same note: ' + nm(target), ''); playNote(target); } }
+function replay() { if (target != null) { cleared = false; holdMs = 0; hitDone = false; $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready'); fb('Same note: ' + nm(target) + ' (match ' + hits + '/' + NEED + ')', ''); playNote(target); } }
 
 $('noteBtn').addEventListener('click', () => { if (target == null || cleared) ensureAudio().then(newTarget); });
 $('sameBtn').addEventListener('click', replay);
@@ -209,13 +212,20 @@ function loop() {
       const cents = (midi - target) * 100;
       if (Math.abs(cents) <= TOL) {
         holdMs += now - (loop._last || now);
-        if (holdMs >= HOLD && !cleared) {
-          cleared = true;
-          $('noteBtn').disabled = false; $('noteBtn').classList.add('ready');
-          fb('Matched ' + nm(target) + ' ✓ — tap 🎵 New note.', 'ok');
-        } else if (!cleared) fb('Holding… ' + Math.round(holdMs / 100) / 10 + 's  (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢)', '');
+        if (holdMs >= HOLD && !hitDone) {
+          hitDone = true; hits++; holdMs = 0;
+          if (hits >= NEED) {
+            cleared = true;
+            $('noteBtn').disabled = false; $('noteBtn').classList.add('ready');
+            fb('Matched ' + nm(target) + ' ' + NEED + '/' + NEED + ' ✓ — tap 🎵 New note.', 'ok');
+          } else {
+            fb('Match ' + hits + ' of ' + NEED + ' ✓ — again…', 'ok');
+            const m2 = target;
+            setTimeout(() => { if (target === m2) playNote(m2); }, 900);   // auto-replay: play → sing → play → sing
+          }
+        } else if (!cleared && !hitDone) fb('Holding… ' + Math.round(holdMs / 100) / 10 + 's  (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢)  match ' + hits + '/' + NEED, '');
       } else {
-        holdMs = 0;
+        holdMs = 0; hitDone = false;
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
       }
     }
