@@ -28,6 +28,10 @@
   #recBtn.on { background:#c0392b; border-color:#e46560; color:#ffffff; }
   #fb { text-align:center; color:var(--dim); font-size:14px; padding:6px 12px 0; min-height:22px; }
   #rfBtn { flex:0 0 auto; min-width:0; max-width:none; padding:6px 14px; font-size:18px; margin-left:auto; }
+  #pips { text-align:center; padding:10px 0 2px; }
+  .pip { display:inline-block; width:14px; height:14px; border-radius:50%; border:2px solid var(--dim); margin:0 5px; transition:background .25s, border-color .25s; }
+  .pip.on { background:var(--gold); border-color:var(--gold); }
+  .pip.done { background:var(--green); border-color:var(--green); }
   #fb.ok { color:var(--green); }
   #fb.bad { color:var(--red); }
   a#dl { color:var(--gold); }
@@ -39,7 +43,9 @@
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
 </header>
-<div id="wrap"><canvas id="cv"></canvas><div id="fb">Tap 🎵 New note to start.</div></div>
+<div id="wrap"><canvas id="cv"></canvas>
+<div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
+<div id="fb">Tap 🎵 New note to start.</div></div>
 <div id="bar">
   <button id="noteBtn">🎵 New note</button>
   <button id="sameBtn" disabled>↻ Same note</button>
@@ -72,6 +78,10 @@ const HOLD = 1000;                   // ms to clear
 
 const $ = id => document.getElementById(id);
 const fb = (msg, cls) => { const e = $('fb'); e.textContent = msg; e.className = cls || ''; };
+function setPips() {
+  const ps = document.querySelectorAll('#pips .pip');
+  ps.forEach((p, i) => { p.className = 'pip' + (i < hits ? (cleared ? ' done' : ' on') : ''); });
+}
 
 // ---------- audio context (iOS-safe: created on first gesture, AFTER getUserMedia) ----------
 async function ensureAudio() {
@@ -166,10 +176,11 @@ function newTarget() {
   target = m; cleared = false; holdMs = 0; hits = 0; hitDone = false; trace = []; traceStart = performance.now();
   $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready');
   $('sameBtn').disabled = false;
-  fb('Sing ' + nm(m) + ' — match it ' + NEED + ' times to open the gate.', '');
+  setPips();
+  fb('Sing ' + nm(m) + ' — ' + NEED + ' rounds to open the gate.', '');
   playNote(m);
 }
-function replay() { if (target != null) { cleared = false; holdMs = 0; hitDone = false; $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready'); fb('Same note: ' + nm(target) + ' (match ' + hits + '/' + NEED + ')', ''); playNote(target); } }
+function replay() { if (target != null) { cleared = false; holdMs = 0; hitDone = false; $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready'); setPips(); fb('Same note: ' + nm(target) + ' (round ' + hits + ' of ' + NEED + ')', ''); playNote(target); } }
 
 $('noteBtn').addEventListener('click', () => { if (target == null || cleared) ensureAudio().then(newTarget); });
 $('sameBtn').addEventListener('click', replay);
@@ -217,16 +228,18 @@ function loop() {
         holdMs += now - (loop._last || now);
         if (holdMs >= HOLD && !hitDone) {
           hitDone = true; hits++; holdMs = 0;
+          setPips();
           if (hits >= NEED) {
             cleared = true;
+            setPips();
             $('noteBtn').disabled = false; $('noteBtn').classList.add('ready');
-            fb('Matched ' + nm(target) + ' ' + NEED + '/' + NEED + ' ✓ — tap 🎵 New note.', 'ok');
+            fb('Round ' + NEED + ' of ' + NEED + ' ✓ — GATE OPEN. Tap 🎵 New note.', 'ok');
           } else {
-            fb('Match ' + hits + ' of ' + NEED + ' ✓ — again…', 'ok');
+            fb('Round ' + hits + ' of ' + NEED + ' ✓ — ' + (hits === NEED - 1 ? 'last one!' : 'the note again…'), 'ok');
             const m2 = target;
             setTimeout(() => { if (target === m2) playNote(m2); }, 900);   // auto-replay: play → sing → play → sing
           }
-        } else if (!cleared && !hitDone) fb('Holding… ' + Math.round(holdMs / 100) / 10 + 's  (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢)  match ' + hits + '/' + NEED, '');
+        } else if (!cleared && !hitDone) fb('Holding… ' + Math.round(holdMs / 100) / 10 + 's  (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢)  round ' + hits + ' of ' + NEED, '');
       } else {
         holdMs = 0; hitDone = false;
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
