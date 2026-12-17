@@ -32,7 +32,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await sleep(900);
     console.log('target:', await ev('target'));
     console.log('sameDisabled:', await ev('document.getElementById("sameBtn").disabled'));
-    console.log('nextDisabled:', await ev('document.getElementById("nextBtn").disabled'));
+    console.log('noteDisabled:', await ev('document.getElementById("noteBtn").disabled'));
     console.log('canvasW:', await ev('cv.width'), 'canvasH:', await ev('cv.height'));
     console.log('fb:', await ev('document.getElementById("fb").textContent'));
     console.log('micState:', await ev('micStream ? micStream.active : "no-stream"'));
