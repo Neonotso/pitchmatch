@@ -32,6 +32,7 @@
   .pip { display:inline-block; width:14px; height:14px; border-radius:50%; border:2px solid var(--dim); margin:0 5px; transition:background .25s, border-color .25s; }
   .pip.on { background:var(--gold); border-color:var(--gold); }
   .pip.done { background:var(--green); border-color:var(--green); }
+  #lvl { text-align:center; color:var(--dim); font-size:13px; min-height:18px; letter-spacing:2px; }
   #fb.ok { color:var(--green); }
   #fb.bad { color:var(--red); }
   a#dl { color:var(--gold); }
@@ -45,6 +46,7 @@
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
+<div id="lvl"></div>
 <div id="fb">Tap 🎵 New note to start.</div></div>
 <div id="bar">
   <button id="noteBtn">🎵 New note</button>
@@ -93,7 +95,7 @@ function setPips() {
 async function ensureAudio() {
   if (ac) { if (ac.state === 'suspended') await ac.resume(); return; }
   if (!micStream) {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
   }
   ac = new (window.AudioContext || window.webkitAudioContext)();
   const src = ac.createMediaStreamSource(micStream);
@@ -294,11 +296,14 @@ function loop() {
   requestAnimationFrame(loop);
   if (!running) return;
   const now = performance.now();
+  if (phase !== 'rec' && $('lvl').textContent) $('lvl').textContent = '';
   if (phase === 'rec' && target != null && now - lastWin > 60) {
     lastWin = now;
     analyser.getFloatTimeDomainData(buf);
     const r = rms(buf);
     if (phase === 'rec') recMaxRms = Math.max(recMaxRms, r);
+    const bars = Math.min(5, Math.round(r * 25));
+    $('lvl').textContent = 'mic ' + '▮'.repeat(bars) + '▯'.repeat(5 - bars);
     let midi = null;
     if (r > 0.004) {
       const f = yin(buf, ac.sampleRate);
