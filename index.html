@@ -27,6 +27,7 @@
   #recBtn { background:#4a1f1c; border-color:#8a3a34; color:#ff9d97; }
   #recBtn.on { background:#c0392b; border-color:#e46560; color:#ffffff; }
   #fb { text-align:center; color:var(--dim); font-size:14px; padding:6px 12px 0; min-height:22px; }
+  #rfBtn { flex:0 0 auto; min-width:0; max-width:none; padding:6px 14px; font-size:18px; margin-left:auto; }
   #fb.ok { color:var(--green); }
   #fb.bad { color:var(--red); }
   a#dl { color:var(--gold); }
@@ -36,6 +37,7 @@
 <header>
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
+  <button id="rfBtn" title="Hard refresh">⟳</button>
 </header>
 <div id="wrap"><canvas id="cv"></canvas><div id="fb">Tap 🎵 New note to start.</div></div>
 <div id="bar">
@@ -180,6 +182,11 @@ $('recBtn').addEventListener('click', async () => {
     };
     rec.start(); recOn = true; $('recBtn').classList.add('on'); $('recBtn').textContent = '⏹ Stop';
   } else { rec.stop(); recOn = false; $('recBtn').classList.remove('on'); $('recBtn').textContent = '⏺ Record'; }
+});
+
+$('rfBtn').addEventListener('click', async () => {
+  try { if ('caches' in window) { const ks = await caches.keys(); for (const k of ks) await caches.delete(k); } } catch (e) {}
+  location.replace(location.pathname + '?cb=' + Date.now());   // cache-busted document reload
 });
 
 // ---------- detection + draw loop ----------
