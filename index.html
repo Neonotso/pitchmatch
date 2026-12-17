@@ -232,7 +232,7 @@ async function playTake() {
   if (!takeBuf || !ac) return;
   const s = ac.createBufferSource(); s.buffer = takeBuf;
   const ng = ac.createGain();
-  ng.gain.value = takePeak > 0 ? Math.min(0.8 / takePeak, 10) : 1;   // peak-normalize the take so it's not whisper-quiet
+  ng.gain.value = takePeak > 0 ? Math.min(0.9 / takePeak, 60) : 1;   // normalize hard: quiet captures lifted to match reference loudness
   s.connect(ng); ng.connect(ac.destination);
   s.start();
   await new Promise(res => { s.onended = res; setTimeout(res, 9000); });
@@ -265,7 +265,7 @@ async function runTurn() {
   }
   if (len > 0) {
     if (lastTakeUrl) URL.revokeObjectURL(lastTakeUrl);
-    lastTakeUrl = URL.createObjectURL(wavBlob(capChunks, ac.sampleRate, takePeak > 0 ? Math.min(0.8 / takePeak, 10) : 1));
+    lastTakeUrl = URL.createObjectURL(wavBlob(capChunks, ac.sampleRate, takePeak > 0 ? Math.min(0.9 / takePeak, 60) : 1));
     const a = $('dl'); a.style.display = 'inline'; a.href = lastTakeUrl;
     a.textContent = '⬇ Download take'; a.download = 'pitchmatch-take.wav';
     $('recBtn').disabled = false;
