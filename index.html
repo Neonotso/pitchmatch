@@ -49,7 +49,7 @@
 <div id="bar">
   <button id="noteBtn">🎵 New note</button>
   <button id="sameBtn" disabled>↻ Same note</button>
-  <button id="recBtn">⏺ Record</button>
+  <button id="recBtn" disabled>🔊 My take</button>
 </div>
 <a id="dl" style="display:none"></a>
 <script>
@@ -73,6 +73,10 @@ let playEnd = 0;                      // playback bleed guard: detector sleeps u
 let hits = 0, hitDone = false;        // matched sings toward the gate; hitDone locks one match
 const NEED = 3;                       // correct sings required before the gate opens
 let lastRefPlay = 0;                  // ear anchor: reference note re-plays every 10s
+let phase = 'idle';                   // idle|ref|rec|playback|gate — turn-based loop state
+let recStart = 0, recMaxRms = 0;
+let lastTakeUrl = null;
+let turnToken = 0;
 const TOL = 50;                      // cents vicinity
 const HOLD = 1000;                   // ms to clear
 
@@ -178,26 +182,16 @@ function newTarget() {
   $('sameBtn').disabled = false;
   setPips();
   fb('Sing ' + nm(m) + ' — ' + NEED + ' rounds to open the gate.', '');
-  playNote(m);
+  runTurn();
 }
-function replay() { if (target != null) { cleared = false; holdMs = 0; hitDone = false; $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready'); setPips(); fb('Same note: ' + nm(target) + ' (round ' + hits + ' of ' + NEED + ')', ''); playNote(target); } }
+function replay() { if (target == null || phase === 'rec' || phase === 'playback') return; playNote(target); fb('Same note: ' + nm(target) + ' (round ' + hits + ' of ' + NEED + ')', ''); }
 
 $('noteBtn').addEventListener('click', () => { if (target == null || cleared) ensureAudio().then(newTarget); });
 $('sameBtn').addEventListener('click', replay);
-$('recBtn').addEventListener('click', async () => {
-  await ensureAudio();
-  if (!recOn) {
-    recChunks = [];
-    rec = new MediaRecorder(micStream);
-    rec.ondataavailable = e => recChunks.push(e.data);
-    rec.onstop = () => {
-      const blob = new Blob(recChunks, { type: rec.mimeType || 'audio/webm' });
-      const a = $('dl'); a.style.display = 'inline'; a.href = URL.createObjectURL(blob);
-      a.textContent = '⬇ Download take'; a.download = 'pitchmatch-take.webm';
-      fb('Take saved — download link above.', 'ok');
-    };
-    rec.start(); recOn = true; $('recBtn').classList.add('on'); $('recBtn').textContent = '⏹ Stop';
-  } else { rec.stop(); recOn = false; $('recBtn').classList.remove('on'); $('recBtn').textContent = '⏺ Record'; }
+$('recBtn').addEventListener('click', () => {
+  if (!lastTakeUrl || phase === 'rec' || phase === 'playback') return;
+  const pf = phase; phase = 'playback';
+  playTake().then(() => { phase = pf; });
 });
 
 $('rfBtn').addEventListener('click', async () => {
@@ -205,16 +199,74 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?cb=' + Date.now());   // cache-busted document reload
 });
 
+// ---------- turn-based loop: ref → record take → play his take → listen → ref again ----------
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+async function playTake() {
+  const a = new Audio(lastTakeUrl);
+  try { await a.play(); } catch (e) {}
+  await new Promise(res => { a.onended = res; setTimeout(res, 9000); });
+}
+async function runTurn() {
+  const my = ++turnToken;
+  const alive = () => turnToken === my && target != null;
+  phase = 'ref';
+  playNote(target);
+  await sleep(1700); if (!alive()) return;
+  phase = 'rec';
+  fb('Recording your take — sing ' + nm(target) + '…', '');
+  recChunks = []; recMaxRms = 0; recStart = performance.now();
+  rec = new MediaRecorder(micStream);
+  rec.ondataavailable = e => recChunks.push(e.data);
+  let recDone;
+  const recPromise = new Promise(res => { recDone = res; });
+  rec.onstop = () => {
+    const blob = new Blob(recChunks, { type: rec.mimeType || 'audio/webm' });
+    if (lastTakeUrl) URL.revokeObjectURL(lastTakeUrl);
+    lastTakeUrl = URL.createObjectURL(blob);
+    const a = $('dl'); a.style.display = 'inline'; a.href = lastTakeUrl;
+    a.textContent = '⬇ Download take'; a.download = 'pitchmatch-take.webm';
+    $('recBtn').disabled = false;
+    recDone();
+  };
+  rec.start();
+  await Promise.race([sleep(4000), recPromise]);
+  if (!alive()) { try { if (rec.state === 'recording') rec.stop(); } catch (e) {} return; }
+  if (rec.state === 'recording') {
+    await sleep(Math.max(0, 4000 - (performance.now() - recStart)));
+    if (rec.state === 'recording') rec.stop();
+  }
+  await recPromise;
+  if (!alive()) return;
+  if (recMaxRms < 0.006) {           // silent take: never counts as a round
+    fb('That take was silent — the note again.', 'bad');
+    await sleep(800); if (!alive()) return;
+    runTurn(); return;
+  }
+  phase = 'playback';
+  fb('Your take…', '');
+  await playTake(); if (!alive()) return;
+  await sleep(2000); if (!alive()) return;          // a couple of seconds to listen
+  if (hits >= NEED) {
+    phase = 'gate'; cleared = true; setPips();
+    $('noteBtn').disabled = false; $('noteBtn').classList.add('ready');
+    fb('Round ' + NEED + ' of ' + NEED + ' ✓ — GATE OPEN. Tap 🎵 New note.', 'ok');
+    return;
+  }
+  fb('Not quite — the note again.', '');
+  await sleep(300); if (!alive()) return;
+  runTurn();
+}
+
 // ---------- detection + draw loop ----------
 function loop() {
   requestAnimationFrame(loop);
   if (!running) return;
   const now = performance.now();
-  if (target != null && !cleared && now - lastRefPlay > 10000) playNote(target);   // ear anchor: re-play the aim every 10s
-  if (analyser && target != null && now > playEnd + 250 && now - lastWin > 60) {
+  if (phase === 'rec' && target != null && now - lastWin > 60) {
     lastWin = now;
     analyser.getFloatTimeDomainData(buf);
     const r = rms(buf);
+    if (phase === 'rec') recMaxRms = Math.max(recMaxRms, r);
     let midi = null;
     if (r > 0.004) {
       const f = yin(buf, ac.sampleRate);
@@ -244,6 +296,7 @@ function loop() {
         holdMs = 0; hitDone = false;
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
       }
+      if (hitDone && rec && rec.state === 'recording' && now - recStart > 1200) rec.stop();   // matched: close the clip early
     }
     loop._last = now;
   }
