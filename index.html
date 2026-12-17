@@ -78,7 +78,7 @@ let lastRefPlay = 0;                  // ear anchor: reference note re-plays eve
 let phase = 'idle';                   // idle|ref|rec|playback|gate — turn-based loop state
 let recStart = 0, recMaxRms = 0;
 let capNode = null, capChunks = [], capturing = false, takeBuf = null, recEarly = null;
-let takePeak = 0, sinkNode = null;
+let takePeak = 0, sinkNode = null, micGain = null;
 let lastTakeUrl = null;
 let turnToken = 0;
 const TOL = 50;                      // cents vicinity
@@ -100,14 +100,16 @@ async function ensureAudio() {
   ac = new (window.AudioContext || window.webkitAudioContext)();
   const src = ac.createMediaStreamSource(micStream);
   sinkNode = ac.createGain(); sinkNode.gain.value = 0.0001;      // keep session alive, silent
-  src.connect(analyser = ac.createAnalyser());
+  micGain = ac.createGain(); micGain.gain.value = 6;   // make-up gain: the iOS mic hears arm's-length singing as a whisper
+  analyser = ac.createAnalyser();
   analyser.fftSize = 2048;
   buf = new Float32Array(analyser.fftSize);
   capNode = ac.createScriptProcessor(4096, 1, 1);
   capChunks = []; capturing = false;
   capNode.onaudioprocess = e => { if (capturing) capChunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
-  src.connect(capNode);
-  src.connect(sinkNode); sinkNode.connect(ac.destination); capNode.connect(sinkNode);
+  src.connect(micGain);
+  micGain.connect(analyser); micGain.connect(capNode);
+  micGain.connect(sinkNode); sinkNode.connect(ac.destination); capNode.connect(sinkNode);
   // iOS: force play-and-record session
   try { await ac.resume(); const b = ac.createBuffer(1, 1, 22050); const s = ac.createBufferSource(); s.buffer = b; s.connect(sinkNode); s.start(); } catch (e) {}
   if (!running) { running = true; requestAnimationFrame(loop); }
@@ -272,7 +274,7 @@ async function runTurn() {
     $('recBtn').disabled = false;
   }
   if (!alive()) return;
-  if (recMaxRms < 0.006) {           // silent take: never counts as a round
+  if (recMaxRms < 0.003) {           // silent take: never counts as a round
     fb('That take was silent — the note again.', 'bad');
     await sleep(800); if (!alive()) return;
     runTurn(); return;
@@ -297,7 +299,7 @@ async function runTurn() {
 async function reacquireMic() {
   micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
   const s = ac.createMediaStreamSource(micStream);
-  s.connect(analyser); s.connect(capNode); s.connect(sinkNode);
+  s.connect(micGain);
 }
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden) {
