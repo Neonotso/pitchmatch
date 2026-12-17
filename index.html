@@ -66,6 +66,7 @@ let running = false;
 let playEnd = 0;                      // playback bleed guard: detector sleeps until this +250ms
 let hits = 0, hitDone = false;        // matched sings toward the gate; hitDone locks one match
 const NEED = 3;                       // correct sings required before the gate opens
+let lastRefPlay = 0;                  // ear anchor: reference note re-plays every 10s
 const TOL = 50;                      // cents vicinity
 const HOLD = 1000;                   // ms to clear
 
@@ -129,6 +130,7 @@ function rms(b) { let s = 0; for (let i = 0; i < b.length; i++) s += b[i] * b[i]
 // ---------- playback (piano samples if present, else additive synth) ----------
 const sampCache = {};
 async function playNote(m) {
+  lastRefPlay = performance.now();    // sync, before any await: guards the 10s re-play timer
   await ensureAudio();
   playEnd = performance.now() + 1400;  // speaker->mic bleed must not count as a match
   loop._last = 0;                      // hold timer starts fresh after playback
@@ -197,6 +199,7 @@ function loop() {
   requestAnimationFrame(loop);
   if (!running) return;
   const now = performance.now();
+  if (target != null && !cleared && now - lastRefPlay > 10000) playNote(target);   // ear anchor: re-play the aim every 10s
   if (analyser && target != null && now > playEnd + 250 && now - lastWin > 60) {
     lastWin = now;
     analyser.getFloatTimeDomainData(buf);
