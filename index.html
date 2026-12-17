@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PitchMatch — C3–C4 trainer</title>
+<style>
+  :root { --bg:#101418; --panel:#1a2129; --ink:#e8eef4; --dim:#8fa1b3; --gold:#f5c542; --green:#5ad48a; --red:#e46560; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 -apple-system, system-ui, sans-serif; }
+  header { padding:10px 14px 4px; display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:var(--dim); font-size:13px; }
+  #wrap { padding:8px 10px 90px; }
+  canvas { width:100%; height:62vh; min-height:340px; background:var(--panel); border-radius:12px; display:block; touch-action:none; }
+  #bar { position:fixed; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, var(--bg) 30%); display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
+  button { flex:1 1 30%; min-width:100px; max-width:220px; padding:14px 8px; font-size:16px; font-weight:600; color:var(--ink); background:#24303c; border:1px solid #33424f; border-radius:12px; }
+  button:active { transform:scale(.97); }
+  button:disabled { opacity:.35; }
+  #nextBtn.ready { background:#1d3a2a; border-color:var(--green); color:var(--green); }
+  #recBtn.on { background:#3a1d1d; border-color:var(--red); color:var(--red); }
+  #fb { text-align:center; color:var(--dim); font-size:14px; padding:6px 12px 0; min-height:22px; }
+  #fb.ok { color:var(--green); }
+  #fb.bad { color:var(--red); }
+  a#dl { color:var(--gold); }
+</style>
+</head>
+<body>
+<header>
+  <h1>PitchMatch</h1>
+  <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
+</header>
+<div id="wrap"><canvas id="cv"></canvas><div id="fb">Tap 🎵 New note to start.</div></div>
+<div id="bar">
+  <button id="noteBtn">🎵 New note</button>
+  <button id="sameBtn" disabled>↻ Same note</button>
+  <button id="nextBtn" disabled>→ Next note</button>
+  <button id="recBtn">⏺ Record</button>
+</div>
+<a id="dl" style="display:none"></a>
+<script>
+'use strict';
+// ---------- pitch range ----------
+const LO = 48, HI = 60;              // C3..C4
+const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const nm = m => NAMES[m % 12] + (Math.floor(m / 12) - 1);
+const hz = m => 440 * Math.pow(2, (m - 69) / 12);
+
+// ---------- state ----------
+let ac = null, micStream = null, analyser = null, buf = null;
+let target = null;                   // midi number (float-free; integer)
+let cleared = false;                 // match held long enough -> next enabled
+let holdMs = 0, lastWin = 0;
+let trace = [];                      // {t, midi} live pitch points
+let traceStart = 0;
+let rec = null, recChunks = [], recOn = false;
+let running = false;
+const TOL = 50;                      // cents vicinity
+const HOLD = 1000;                   // ms to clear
+
+const $ = id => document.getElementById(id);
+const fb = (msg, cls) => { const e = $('fb'); e.textContent = msg; e.className = cls || ''; };
+
+// ---------- audio context (iOS-safe: created on first gesture, AFTER getUserMedia) ----------
+async function ensureAudio() {
+  if (ac) { if (ac.state === 'suspended') await ac.resume(); return; }
+  if (!micStream) {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  }
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ac.createMediaStreamSource(micStream);
+  const sink = ac.createGain(); sink.gain.value = 0.0001;      // keep session alive, silent
+  src.connect(analyser = ac.createAnalyser());
+  analyser.fftSize = 4096;
+  buf = new Float32Array(analyser.fftSize);
+  src.connect(sink); sink.connect(ac.destination);
+  // iOS: force play-and-record session
+  try { await ac.resume(); const b = ac.createBuffer(1, 1, 22050); const s = ac.createBufferSource(); s.buffer = b; s.connect(sink); s.start(); } catch (e) {}
+  if (!running) { running = true; requestAnimationFrame(loop); }
+}
+
+// ---------- YIN f0 ----------
+function yin(b, sr) {
+  const N = b.length, half = N >> 1;
+  const d = new Float32Array(half);
+  for (let lag = 1; lag < half; lag++) {
+    let s = 0;
+    for (let i = 0; i < half; i++) { const t = b[i] - b[i + lag]; s += t * t; }
+    d[lag] = s;
+  }
+  d[0] = 1;
+  let tau = -1;
+  const thr = 0.12;
+  for (let lag = 2; lag < half; lag++) {
+    if (d[lag] < thr) { while (lag + 1 < half && d[lag + 1] < d[lag]) lag++; tau = lag; break; }
+    if (d[lag] < d[lag - 1] && d[lag] < d[lag + 1]) { /* local min, keep scanning */ }
+  }
+  if (tau < 0) { // CMND pick: smallest lag with d[lag] < thr*1.5 else global min after first dip
+    let best = 1e9;
+    for (let lag = 2; lag < half; lag++) if (d[lag] < best) { best = d[lag]; tau = lag; }
+    if (best > 0.5) return -1;
+  }
+  // parabolic interpolation
+  const x0 = d[tau - 1] || d[tau], x1 = d[tau], x2 = d[tau + 1] !== undefined ? d[tau + 1] : d[tau];
+  const denom = (x0 + x2 - 2 * x1);
+  const shift = denom !== 0 ? 0.5 * (x0 - x2) / denom : 0;
+  let period = tau + Math.max(-1, Math.min(1, shift));
+  // half-lag octave check: if d at half period is much lower, prefer octave up
+  const hl = Math.round(period / 2);
+  if (hl > 0 && d[hl] !== undefined && d[hl] < d[tau] * 0.5) period = hl;
+  const f = sr / period;
+  if (f < 60 || f > 1200) return -1;
+  return f;
+}
+function rms(b) { let s = 0; for (let i = 0; i < b.length; i++) s += b[i] * b[i]; return Math.sqrt(s / b.length); }
+
+// ---------- playback (piano samples if present, else additive synth) ----------
+const sampCache = {};
+async function playNote(m) {
+  await ensureAudio();
+  const t0 = ac.currentTime + 0.02;
+  const g = ac.createGain(); g.connect(ac.destination);
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(0.9, t0 + 0.08);
+  g.gain.setValueAtTime(0.9, t0 + 1.0);
+  g.gain.linearRampToValueAtTime(0.0001, t0 + 1.35);
+  try {
+    if (!sampCache[m]) {
+      const r = await fetch('samples/p' + m + '.wav');
+      if (!r.ok) throw 0;
+      sampCache[m] = await ac.decodeAudioData(await r.arrayBuffer());
+    }
+    const s = ac.createBufferSource(); s.buffer = sampCache[m]; s.connect(g); s.start(t0);
+    return;
+  } catch (e) { /* synth fallback */ }
+  for (let p = 1; p <= 14; p++) {
+    const o = ac.createOscillator(); o.frequency.value = hz(m) * p * Math.sqrt(1 + 0.00045 * p * p);
+    const pg = ac.createGain(); pg.gain.value = 1 / (p * p);
+    o.connect(pg); pg.connect(g); o.start(t0); o.stop(t0 + 1.4);
+  }
+}
+
+// ---------- game flow ----------
+function newTarget() {
+  const pool = [];
+  for (let m = LO; m <= HI; m++) pool.push(m);
+  let m = pool[Math.floor(Math.random() * pool.length)];
+  if (target === m && pool.length > 1) m = pool[(pool.indexOf(m) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
+  target = m; cleared = false; holdMs = 0; trace = []; traceStart = performance.now();
+  $('nextBtn').disabled = true; $('nextBtn').classList.remove('ready');
+  $('sameBtn').disabled = false;
+  fb('Sing ' + nm(m) + ' — match it and hold ~1 second.', '');
+  playNote(m);
+}
+function replay() { if (target != null) { cleared = false; holdMs = 0; $('nextBtn').disabled = true; $('nextBtn').classList.remove('ready'); fb('Same note: ' + nm(target), ''); playNote(target); } }
+
+$('noteBtn').addEventListener('click', () => { ensureAudio().then(newTarget); });
+$('sameBtn').addEventListener('click', replay);
+$('nextBtn').addEventListener('click', () => { if (cleared) newTarget(); });
+$('recBtn').addEventListener('click', async () => {
+  await ensureAudio();
+  if (!recOn) {
+    recChunks = [];
+    rec = new MediaRecorder(micStream);
+    rec.ondataavailable = e => recChunks.push(e.data);
+    rec.onstop = () => {
+      const blob = new Blob(recChunks, { type: rec.mimeType || 'audio/webm' });
+      const a = $('dl'); a.style.display = 'inline'; a.href = URL.createObjectURL(blob);
+      a.textContent = '⬇ Download take'; a.download = 'pitchmatch-take.webm';
+      fb('Take saved — download link above.', 'ok');
+    };
+    rec.start(); recOn = true; $('recBtn').classList.add('on'); $('recBtn').textContent = '⏹ Stop';
+  } else { rec.stop(); recOn = false; $('recBtn').classList.remove('on'); $('recBtn').textContent = '⏺ Record'; }
+});
+
+// ---------- detection + draw loop ----------
+function loop() {
+  requestAnimationFrame(loop);
+  if (!running) return;
+  const now = performance.now();
+  if (analyser && target != null && now - lastWin > 60) {
+    lastWin = now;
+    analyser.getFloatTimeDomainData(buf);
+    const r = rms(buf);
+    let midi = null;
+    if (r > 0.004) {
+      const f = yin(buf, ac.sampleRate);
+      if (f > 0) midi = 12 * Math.log2(f / 440) + 69;
+    }
+    if (midi != null && midi > LO - 3 && midi < HI + 3) {
+      trace.push({ t: now - traceStart, midi });
+      if (trace.length > 600) trace.shift();
+      const cents = (midi - target) * 100;
+      if (Math.abs(cents) <= TOL) {
+        holdMs += now - (loop._last || now);
+        if (holdMs >= HOLD && !cleared) {
+          cleared = true;
+          $('nextBtn').disabled = false; $('nextBtn').classList.add('ready');
+          fb('Matched ' + nm(target) + ' ✓ — tap → Next note.', 'ok');
+        } else if (!cleared) fb('Holding… ' + Math.round(holdMs / 100) / 10 + 's  (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢)', '');
+      } else {
+        holdMs = 0;
+        if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
+      }
+    }
+    loop._last = now;
+  }
+  draw();
+}
+
+// ---------- piano roll canvas ----------
+const cv = $('cv'), ctx = cv.getContext('2d');
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const keyW = 64;                              // piano strip on left
+  const rollX = keyW + 6, rollW = W - rollX - 8;
+  const rowH = H / (HI - LO + 1);
+  const yOf = m => H - (m - LO + 0.5) * rowH;
+  // semitone shading + key strip
+  for (let m = LO; m <= HI; m++) {
+    const black = [1, 3, 6, 8, 10].includes(m % 12);
+    ctx.fillStyle = black ? '#141a21' : '#1a2129';
+    ctx.fillRect(rollX, yOf(m) - rowH / 2, rollW, rowH);
+    ctx.fillStyle = black ? '#2a3540' : '#3d4c5a';
+    ctx.fillRect(0, yOf(m) - rowH / 2 + 1, keyW - 4, rowH - 2);
+    ctx.fillStyle = m % 12 === 0 ? '#e8eef4' : '#8fa1b3';
+    ctx.font = '11px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(nm(m), 6, yOf(m));
+  }
+  // target band
+  if (target != null) {
+    ctx.fillStyle = cleared ? 'rgba(90,212,138,.28)' : 'rgba(245,197,66,.25)';
+    ctx.fillRect(rollX, yOf(target) - rowH / 2, rollW, rowH);
+    ctx.strokeStyle = cleared ? '#5ad48a' : '#f5c542'; ctx.lineWidth = 2;
+    ctx.strokeRect(rollX + 1, yOf(target) - rowH / 2 + 1, rollW - 2, rowH - 2);
+    ctx.fillStyle = cleared ? '#5ad48a' : '#f5c542'; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'right';
+    ctx.fillText('aim ' + nm(target), W - 12, yOf(target));
+  }
+  // live trace (scrolling window, 8s)
+  const now = performance.now(), win = 8000;
+  ctx.strokeStyle = '#6ec1ff'; ctx.lineWidth = 2.5; ctx.beginPath();
+  let started = false;
+  for (const p of trace) {
+    const age = now - traceStart - p.t;
+    if (age > win) continue;
+    const x = rollX + rollW - (age / win) * rollW;
+    const y = Math.max(2, Math.min(H - 2, yOf(p.midi)));
+    if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+  }
+  if (started) ctx.stroke();
+  if (trace.length) {
+    const p = trace[trace.length - 1];
+    ctx.fillStyle = '#6ec1ff';
+    ctx.beginPath(); ctx.arc(rollX + rollW, Math.max(2, Math.min(H - 2, yOf(p.midi))), 5, 0, 7); ctx.fill();
+  }
+}
+window.addEventListener('resize', draw);
+draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+Piano note samples in this folder were rendered from:
+
+Salamander Grand Piano V3 — Yamaha C5 grand piano
+by Alexander Holm
+Licensed under Creative Commons Attribution 3.0 (CC-BY-3.0)
+Source: https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html
+Repository: https://github.com/sfzinstruments/SalamanderGrandPiano
+
+Processing: velocity layer ~10, rendered per note (MIDI 45–84) with
+fluidsynth, downmixed to mono 44.1 kHz 16-bit, trimmed with fade-out.
