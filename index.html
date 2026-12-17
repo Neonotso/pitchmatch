@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PitchMatch — C3–C4 trainer</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#101418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PitchMatch">
 <style>
   :root { --bg:#101418; --panel:#1a2129; --ink:#e8eef4; --dim:#8fa1b3; --gold:#f5c542; --green:#5ad48a; --red:#e46560; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -18,7 +24,8 @@
   button:active { transform:scale(.97); }
   button:disabled { opacity:.35; }
   #nextBtn.ready { background:#1d3a2a; border-color:var(--green); color:var(--green); }
-  #recBtn.on { background:#3a1d1d; border-color:var(--red); color:var(--red); }
+  #recBtn { background:#4a1f1c; border-color:#8a3a34; color:#ff9d97; }
+  #recBtn.on { background:#c0392b; border-color:#e46560; color:#ffffff; }
   #fb { text-align:center; color:var(--dim); font-size:14px; padding:6px 12px 0; min-height:22px; }
   #fb.ok { color:var(--green); }
   #fb.bad { color:var(--red); }
