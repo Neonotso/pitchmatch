@@ -76,6 +76,7 @@ let lastRefPlay = 0;                  // ear anchor: reference note re-plays eve
 let phase = 'idle';                   // idle|ref|rec|playback|gate — turn-based loop state
 let recStart = 0, recMaxRms = 0;
 let capNode = null, capChunks = [], capturing = false, takeBuf = null, recEarly = null;
+let takePeak = 0;
 let lastTakeUrl = null;
 let turnToken = 0;
 const TOL = 50;                      // cents vicinity
@@ -166,7 +167,11 @@ async function playNote(m) {
       if (!r.ok) throw 0;
       sampCache[m] = await ac.decodeAudioData(await r.arrayBuffer());
     }
-    const s = ac.createBufferSource(); s.buffer = sampCache[m]; s.connect(g); s.start(t0);
+    const s = ac.createBufferSource(); s.buffer = sampCache[m];
+    const d0 = sampCache[m].getChannelData(0);
+    let pk = 0; for (let i = 0; i < d0.length; i++) { const a = Math.abs(d0[i]); if (a > pk) pk = a; }
+    const ng = ac.createGain(); ng.gain.value = pk > 0 ? Math.min(0.75 / pk, 4) : 1;   // Salamander renders quiet; normalize to match takes
+    s.connect(ng); ng.connect(g); s.start(t0);
     return;
   } catch (e) { /* synth fallback */ }
   for (let p = 1; p <= 14; p++) {
@@ -206,11 +211,11 @@ $('rfBtn').addEventListener('click', async () => {
 
 // ---------- turn-based loop: ref → record take → play his take → listen → ref again ----------
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-function wavBlob(chunks, sr) {
+function wavBlob(chunks, sr, scale) {
   let len = 0; for (const c of chunks) len += c.length;
   const data = new Int16Array(len);
   let off = 0;
-  for (const c of chunks) { for (let i = 0; i < c.length; i++) { const v = Math.max(-1, Math.min(1, c[i])); data[off++] = v < 0 ? v * 0x8000 : v * 0x7FFF; } }
+  for (const c of chunks) { for (let i = 0; i < c.length; i++) { let v = c[i] * (scale || 1); v = Math.max(-1, Math.min(1, v)); data[off++] = v < 0 ? v * 0x8000 : v * 0x7FFF; } }
   const buf = new ArrayBuffer(44 + data.length * 2);
   const dv = new DataView(buf);
   const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
@@ -224,7 +229,9 @@ function wavBlob(chunks, sr) {
 async function playTake() {
   if (!takeBuf || !ac) return;
   const s = ac.createBufferSource(); s.buffer = takeBuf;
-  s.connect(ac.destination);
+  const ng = ac.createGain();
+  ng.gain.value = takePeak > 0 ? Math.min(0.8 / takePeak, 10) : 1;   // peak-normalize the take so it's not whisper-quiet
+  s.connect(ng); ng.connect(ac.destination);
   s.start();
   await new Promise(res => { s.onended = res; setTimeout(res, 9000); });
 }
@@ -252,10 +259,11 @@ async function runTurn() {
       takeBuf.copyToChannel(c, 0, off); off += c.length;
       for (let i = 0; i < c.length; i++) { const a = Math.abs(c[i]); if (a > recMaxRms) recMaxRms = a; }
     }
+    takePeak = recMaxRms;
   }
   if (len > 0) {
     if (lastTakeUrl) URL.revokeObjectURL(lastTakeUrl);
-    lastTakeUrl = URL.createObjectURL(wavBlob(capChunks, ac.sampleRate));
+    lastTakeUrl = URL.createObjectURL(wavBlob(capChunks, ac.sampleRate, takePeak > 0 ? Math.min(0.8 / takePeak, 10) : 1));
     const a = $('dl'); a.style.display = 'inline'; a.href = lastTakeUrl;
     a.textContent = '⬇ Download take'; a.download = 'pitchmatch-take.wav';
     $('recBtn').disabled = false;
