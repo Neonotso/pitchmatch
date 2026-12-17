@@ -78,7 +78,7 @@ async function ensureAudio() {
   const src = ac.createMediaStreamSource(micStream);
   const sink = ac.createGain(); sink.gain.value = 0.0001;      // keep session alive, silent
   src.connect(analyser = ac.createAnalyser());
-  analyser.fftSize = 4096;
+  analyser.fftSize = 2048;
   buf = new Float32Array(analyser.fftSize);
   src.connect(sink); sink.connect(ac.destination);
   // iOS: force play-and-record session
@@ -86,7 +86,7 @@ async function ensureAudio() {
   if (!running) { running = true; requestAnimationFrame(loop); }
 }
 
-// ---------- YIN f0 ----------
+// ---------- YIN f0 (CMND-normalized difference function) ----------
 function yin(b, sr) {
   const N = b.length, half = N >> 1;
   const d = new Float32Array(half);
@@ -95,26 +95,27 @@ function yin(b, sr) {
     for (let i = 0; i < half; i++) { const t = b[i] - b[i + lag]; s += t * t; }
     d[lag] = s;
   }
-  d[0] = 1;
+  // cumulative mean normalized difference: dn[0]=1, dn[lag]=d[lag]*lag/sum(d[1..lag])
+  const dn = new Float32Array(half);
+  dn[0] = 1;
+  let run = 0;
+  for (let lag = 1; lag < half; lag++) {
+    run += d[lag];
+    dn[lag] = run > 0 ? (d[lag] * lag) / run : 1;
+  }
   let tau = -1;
-  const thr = 0.12;
   for (let lag = 2; lag < half; lag++) {
-    if (d[lag] < thr) { while (lag + 1 < half && d[lag + 1] < d[lag]) lag++; tau = lag; break; }
-    if (d[lag] < d[lag - 1] && d[lag] < d[lag + 1]) { /* local min, keep scanning */ }
+    if (dn[lag] < 0.12) { while (lag + 1 < half && dn[lag + 1] < dn[lag]) lag++; tau = lag; break; }
   }
-  if (tau < 0) { // CMND pick: smallest lag with d[lag] < thr*1.5 else global min after first dip
-    let best = 1e9;
-    for (let lag = 2; lag < half; lag++) if (d[lag] < best) { best = d[lag]; tau = lag; }
-    if (best > 0.5) return -1;
-  }
+  if (tau < 0) return -1;
   // parabolic interpolation
-  const x0 = d[tau - 1] || d[tau], x1 = d[tau], x2 = d[tau + 1] !== undefined ? d[tau + 1] : d[tau];
-  const denom = (x0 + x2 - 2 * x1);
+  const x0 = dn[tau - 1], x1 = dn[tau], x2 = tau + 1 < half ? dn[tau + 1] : dn[tau];
+  const denom = x0 + x2 - 2 * x1;
   const shift = denom !== 0 ? 0.5 * (x0 - x2) / denom : 0;
   let period = tau + Math.max(-1, Math.min(1, shift));
-  // half-lag octave check: if d at half period is much lower, prefer octave up
+  // half-lag octave check: prefer octave up if normalized dip is much lower
   const hl = Math.round(period / 2);
-  if (hl > 0 && d[hl] !== undefined && d[hl] < d[tau] * 0.5) period = hl;
+  if (hl > 1 && dn[hl] < dn[tau] * 0.5) period = hl;
   const f = sr / period;
   if (f < 60 || f > 1200) return -1;
   return f;
