@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v15</span>
+  <span id="build">v17</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -97,6 +97,7 @@ let flashUntil = 0;                   // visual reward: target band flashes whil
 let winCents = [];                   // median smoothing window for cents
 let sampFreq = {};                   // measured fundamental per sample, so cents aim at the piano you hear, not ideal ET
 let lastF = 0;
+let ring = null, ringPos = 0;        // rolling 8192-sample mic ring for harmonic-stack refinement
 let trim = parseInt(localStorage.getItem('pmTrim') || '0', 10) || 0;   // user ear-trim, persisted
 let calCents = trim;
 const TOL = 50;                      // cents vicinity
@@ -122,9 +123,15 @@ async function ensureAudio() {
   analyser = ac.createAnalyser();
   analyser.fftSize = 2048;
   buf = new Float32Array(analyser.fftSize);
+  ring = new Float32Array(8192);
   capNode = ac.createScriptProcessor(4096, 1, 1);
   capChunks = []; capturing = false;
-  capNode.onaudioprocess = e => { if (capturing) capChunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+  capNode.onaudioprocess = e => {
+    const inp = e.inputBuffer.getChannelData(0);
+    for (let i = 0; i < inp.length; i++) { ring[(ringPos + i) & 8191] = inp[i]; }
+    ringPos = (ringPos + inp.length) & 8191;
+    if (capturing) capChunks.push(new Float32Array(inp));
+  };
   src.connect(micGain);
   micGain.connect(analyser); micGain.connect(capNode);
   micGain.connect(sinkNode); sinkNode.connect(ac.destination); capNode.connect(sinkNode);
@@ -134,6 +141,29 @@ async function ensureAudio() {
 }
 
 // ---------- YIN f0 (CMND-normalized difference function) ----------
+function refine(f, rg, rp, sr) {
+  // harmonic-rich voices pull autocorrelation minima off-center; re-center on the
+  // fundamental by scoring harmonic stacks over a 186ms ring (harmonics become evidence)
+  const N = 8192;
+  const amp = fr => {
+    let s = 0, c = 0; const wv = 2 * Math.PI * fr / sr;
+    for (let i = 0; i < N; i += 2) { const v = rg[(rp + i) & 8191]; s += v * Math.cos(wv * i); c += v * Math.sin(wv * i); }
+    return Math.sqrt(s * s + c * c) / N;
+  };
+  const sc = [];
+  for (let c = -60; c <= 60; c += 3) {
+    const fc = f * Math.pow(2, c / 1200);
+    let t = 0;
+    for (let k = 1; k <= 4; k++) t += amp(fc * k) / k;
+    sc.push(t);
+  }
+  let m = 0;
+  for (let i = 1; i < sc.length; i++) if (sc[i] > sc[m]) m = i;
+  const a = sc[Math.max(0, m - 1)], b = sc[m], c2 = sc[Math.min(sc.length - 1, m + 1)];
+  const den = a - 2 * b + c2;
+  const delta = den ? 0.5 * (a - c2) / den : 0;            // parabolic sub-grid refine
+  return f * Math.pow(2, ((m - 20) * 3 + delta * 3) / 1200);
+}
 function yin(b, sr) {
   const N = b.length, half = N >> 1;
   const d = new Float32Array(half);
@@ -240,7 +270,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v15';
+const BUILD = 'v17';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -379,8 +409,8 @@ function loop() {
     $('lvl').textContent = 'mic ' + '▮'.repeat(bars) + '▯'.repeat(5 - bars);
     let midi = null;
     if (r > 0.004) {
-      const f = yin(buf, ac.sampleRate);
-      if (f > 0) { midi = 12 * Math.log2(f / 440) + 69; lastF = f; }
+      const f0 = yin(buf, ac.sampleRate);
+      if (f0 > 0) { lastF = refine(f0, ring, ringPos, ac.sampleRate); midi = 12 * Math.log2(lastF / 440) + 69; }
     }
     if (midi != null && midi > LO - 3 && midi < HI + 3) {
       trace.push({ t: now - traceStart, midi });
