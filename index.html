@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v29</span>
+  <span id="build">v30</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -243,7 +243,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v29';
+const BUILD = 'v30';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -325,27 +325,35 @@ function ding() {   // little two-note reward chime (E6 → A6) for a correct ta
     o.start(t0 + dt); o.stop(t0 + dt + 0.75);
   });
 }
-let lastEvalCents = 0;
-// Sequential judge (v24): the take is evaluated AFTER playback, offline from the
-// recorded buffer — settled pitch = median f0 over the last 40% of voiced windows
-// (attack slide excluded), compared to the sample's measured fundamental ±TOL.
+let holdBestMs = 0;
+// Sequential judge (v30): offline from the recorded buffer — replays the glow ramp over
+// the take's pitch contour; passes if the ramp ever filled (hold mechanics, same as live).
 function evalTake(buf) {
   if (!buf || target == null) return false;
   const tf = sampFreq[target] || hz(target); if (!tf) return false;
   takeTrace = [];
   const N = 2048, hop = 1024, data = buf.getChannelData(0);
-  const voiced = [];
   for (let s = 0; s + N <= data.length; s += hop) {
     let r2 = 0; for (let i = 0; i < N; i++) { const v = data[s + i]; r2 += v * v; }
     if (Math.sqrt(r2 / N) < 0.004) continue;
     const f0 = yin(data.slice(s, s + N), ac.sampleRate);
-    if (f0 > 0) { voiced.push(f0); takeTrace.push({ t: (s / ac.sampleRate) * 1000, midi: 12 * Math.log2(f0 / 440) + 69 }); }
+    if (f0 > 0) takeTrace.push({ t: (s / ac.sampleRate) * 1000, midi: 12 * Math.log2(f0 / 440) + 69 });
   }
-  if (!voiced.length) return false;
-  const settled = voiced.slice(Math.floor(voiced.length * 0.6));
-  const med = settled.slice().sort((a, b) => a - b)[settled.length >> 1];
-  lastEvalCents = 1200 * Math.log2(med / tf);
-  return Math.abs(lastEvalCents) <= TOL;
+  if (!takeTrace.length) return false;
+  // v30: judge by HOLD mechanics — replay the glow ramp over the take's contour; the
+  // take passes if the ramp ever filled (the same rule that dings live in rec/playback).
+  let hold = 0, best = 0, prevT = null;
+  for (const p of takeTrace) {
+    if (prevT != null) {
+      const dt = p.t - prevT;
+      const cents = 100 * (p.midi - 69) + 1200 * Math.log2(440 / tf);
+      hold = Math.abs(cents) <= TOL ? Math.min(hold + dt, GLOW_CAP) : Math.max(0, hold - dt * (GLOW_CAP / 1500));
+      if (hold > best) best = hold;
+    }
+    prevT = p.t;
+  }
+  holdBestMs = best;
+  return best >= GLOW_CAP;
 }
 
 async function runTurn() {
@@ -400,6 +408,7 @@ async function runTurn() {
   }
   phase = 'playback';
   trace = [];
+  holdGlow = 0; loop._glow = performance.now();   // v30: playback imitates rec — band starts at zero
   fb('Your take…', '');
   const ok = evalTake(takeBuf);   // v27: judged pre-playback so the blue trace can follow the take
   await playTake(); if (!alive()) return;
@@ -413,7 +422,7 @@ async function runTurn() {
     return;
   }
   fb(ok ? 'Round ' + hits + ' of ' + NEED + ' ✓ — the note again.'
-        : 'Not quite (' + (lastEvalCents >= 0 ? '+' : '') + Math.round(lastEvalCents) + '¢ off) — the note again.', ok ? 'ok' : '');
+        : 'Not quite — best hold ' + (holdBestMs / 1000).toFixed(1) + 's of ' + (GLOW_CAP / 1000) + 's on pitch — the note again.', ok ? 'ok' : '');
   await sleep(300); if (!alive()) return;
   runTurn();
 }
