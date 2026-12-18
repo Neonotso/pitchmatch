@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v35</span>
+  <span id="build">v36</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -78,8 +78,8 @@ let holdGlow = 0;                   // v25: ms held on pitch this take — drive
 let onPitch = false;                // v26: per-frame flag for the glow ramp/fade
 let playbackDinged = false;         // v31: at most ONE ramp ding per playback
 let recDinged = false;              // v34: at most ONE ramp ding per recording (Ryan: forget multi-ding)
-let playCents = [];                 // v32: playback median window — mirrors rec's winCents pipeline
-let lastPlayWin = 0;
+let rampTrace = [];                 // v36: {t, h} the rec ramp's own timeline — replayed verbatim in playback
+let recBest = 0;                    // v36: best hold the live ramp reached; the judge reads THIS number
 let trace = [];                      // {t, midi} live pitch points
 let takeTrace = [];                  // v27: pitch contour of the recorded take, drawn during playback
 let playStartMs = 0;                 // v27: playback clock for the take trace
@@ -247,7 +247,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v35';
+const BUILD = 'v36';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -344,29 +344,7 @@ function evalTake(buf) {
     if (f0 > 0) takeTrace.push({ t: (s / ac.sampleRate) * 1000, midi: 12 * Math.log2(f0 / 440) + 69 });
   }
   if (!takeTrace.length) return false;
-  // v30/v32: judge by HOLD mechanics — replay the glow ramp over the take's contour using
-  // rec's exact signal pipeline (60ms sampling + 10-point median); passes iff ramp filled.
-  let hold = 0, best = 0, prevT = null, lastPush = -1e9;
-  const wc = [];
-  for (const p of takeTrace) {
-    if (p.t - lastPush > 60) {
-      lastPush = p.t;
-      wc.push(100 * (p.midi - 69) + 1200 * Math.log2(440 / tf));
-      if (wc.length > 10) wc.shift();
-    }
-    if (prevT != null) {
-      const dt = p.t - prevT;
-      const sc = wc.slice().sort((a, b) => a - b);
-      const med = sc.length ? sc[sc.length >> 1] : 9999;
-      hold = Math.abs(med) <= TOL ? Math.min(hold + dt, GLOW_CAP) : Math.max(0, hold - dt * (GLOW_CAP / 1500));
-      if (hold > best) best = hold;
-    }
-    prevT = p.t;
-  }
-  holdBestMs = best;
-  // v33: 60ms grace at the fill line — live ramp integrates per frame, the judge per
-  // contour point; without grace a fill can ding live and then judge as 1996/2000.
-  return best >= GLOW_CAP - 60;
+  return true;   // v36: trace-only; judging reads recBest (the live ramp's own best)
 }
 
 async function runTurn() {
@@ -379,6 +357,7 @@ async function runTurn() {
   winCents = [];
   holdGlow = 0; loop._glow = performance.now();
   loop._det = performance.now();   // v35: rec ramp integrates on detection cadence, not per frame
+  rampTrace = []; recBest = 0;     // v36: fresh ramp timeline per take
   recDinged = false;
   fb('Recording your take — sing ' + nm(target) + '…', '');
   capChunks = []; recMaxRms = 0; recStart = performance.now();
@@ -424,9 +403,10 @@ async function runTurn() {
   phase = 'playback';
   trace = [];
   holdGlow = 0; loop._glow = performance.now(); playbackDinged = false;   // v30/v31: playback imitates rec from zero
-  playCents = []; lastPlayWin = 0;                                        // v32: fresh median window per playback
   fb('Your take…', '');
-  const ok = evalTake(takeBuf);   // v27: judged pre-playback so the blue trace can follow the take
+  evalTake(takeBuf);                    // v36: fills takeTrace for the blue line only
+  const ok = recBest >= GLOW_CAP;       // v36: judge reads the live ramp's own best — one system
+  holdBestMs = recBest;
   await playTake(); if (!alive()) return;
   // Judge reward AFTER playback: ding + flash + pip here (the live ding is the ramp ding).
   if (ok) { flashUntil = performance.now() + 1000; hits++; setPips(); }   // v29: no judge ding — ding is ramp-only, same rule both phases
@@ -506,6 +486,8 @@ function loop() {
     // phantom hold the judge never saw (the 1.8s-vs-ding discrepancy).
     const gdt2 = now - (loop._det || now); loop._det = now;
     holdGlow = onPitch ? Math.min(holdGlow + gdt2, GLOW_CAP) : Math.max(0, holdGlow - gdt2 * (GLOW_CAP / 1500));
+    rampTrace.push({ t: now - recStart, h: holdGlow });   // v36: record the ramp's own timeline
+    if (holdGlow > recBest) recBest = holdGlow;
   }
   // v29: frame-level glow — runs in rec AND playback (v26-v28 accidentally trapped this
   // chain inside the rec-only guard, so the band never changed during playback).
@@ -516,22 +498,9 @@ function loop() {
       // v28: glow follows the PLAYED-BACK pitch (takeTrace at the playback clock) with the
       // same ramp/fade rules as rec — playback dings only when the take itself was on pitch.
       const e = now - playStartMs;
-      let curM = null, curT = 0;
-      for (let i = takeTrace.length - 1; i >= 0; i--) { if (takeTrace[i].t <= e) { curM = takeTrace[i].midi; curT = takeTrace[i].t; break; } }
-      const tf = sampFreq[target] || hz(target);
-      // v32: playback samples the contour at rec's 60ms cadence and runs the SAME
-      // 10-point median as rec, so rec / playback / judge all read one signal.
-      if (curM != null && tf > 0 && now - lastPlayWin > 60) {
-        lastPlayWin = now;
-        playCents.push(100 * (curM - 69) + 1200 * Math.log2(440 / tf));
-        if (playCents.length > 10) playCents.shift();
-      }
-      const psc = playCents.slice().sort((a, b) => a - b);
-      const pmed = psc.length ? psc[psc.length >> 1] : 9999;
-      // v31: expire the contour — past the last voiced point (or a gap) nothing is
-      // sounding, so the ramp must fade like it does on live silence.
-      onPitch = curM != null && tf > 0 && (e - curT) < 300 && Math.abs(pmed) <= TOL;
-      holdGlow = onPitch ? Math.min(holdGlow + gdt, GLOW_CAP) : Math.max(0, holdGlow - gfade);
+      let h = 0;
+      for (let i = rampTrace.length - 1; i >= 0; i--) { if (rampTrace[i].t <= e) { h = rampTrace[i].h; break; } }
+      holdGlow = h;   // v36: exact replay of the rec ramp — one system, no re-analysis
     }
     // v27: ding + flash the moment the ramp fills (rec or playback); re-arms on any drop,
     // so going flat and coming back dings again. In rec, the ding also ends the take early.
