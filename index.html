@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v22</span>
+  <span id="build">v23</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -241,7 +241,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v22';
+const BUILD = 'v23';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -332,7 +332,7 @@ async function runTurn() {
   hitDone = false; holdMs = 0; winCents = [];
   fb('Recording your take — sing ' + nm(target) + '…', '');
   capChunks = []; recMaxRms = 0; recStart = performance.now();
-  capturing = true;
+  capturing = true; loop._silMs = 0;
   let recDone;
   const recPromise = new Promise(res => { recDone = res; recEarly = res; });
   await Promise.race([sleep(6000), recPromise]);
@@ -416,6 +416,13 @@ function loop() {
     analyser.getFloatTimeDomainData(buf);
     const r = rms(buf);
     if (phase === 'rec') recMaxRms = Math.max(recMaxRms, r);
+    // v23: silence-ended recording — the 6s window is a cap, not a sentence. Close it
+    // ~2s after the voice stops (min 2.5s in) so the take is the full phrase and the
+    // turn loop stays snappy instead of paying 6s record + 6s playback per round.
+    if (phase === 'rec') {
+      if (r < 0.004) loop._silMs = (loop._silMs || 0) + 60; else loop._silMs = 0;
+      if (loop._silMs >= 2000 && now - recStart > 2500 && recEarly) { const f = recEarly; recEarly = null; f(); }
+    }
     const bars = Math.min(5, Math.round(r * 25));
     $('lvl').textContent = 'mic ' + '▮'.repeat(bars) + '▯'.repeat(5 - bars);
     let midi = null;
