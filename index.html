@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v26</span>
+  <span id="build">v27</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -78,6 +78,8 @@ let holdGlow = 0;                   // v25: ms held on pitch this take — drive
 let failFade = false;               // v26: judged miss → glow fades out instead of staying bright
 let onPitch = false;                // v26: per-frame flag for the glow ramp/fade
 let trace = [];                      // {t, midi} live pitch points
+let takeTrace = [];                  // v27: pitch contour of the recorded take, drawn during playback
+let playStartMs = 0;                 // v27: playback clock for the take trace
 let traceStart = 0;
 let rec = null, recChunks = [], recOn = false;
 let running = false;
@@ -242,7 +244,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v26';
+const BUILD = 'v27';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -274,6 +276,7 @@ function wav16(data, sr) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 async function playTake() {
+  playStartMs = performance.now();
   if (!takeBuf || !ac) return;
   const s = ac.createBufferSource(); s.buffer = takeBuf;
   const ng = ac.createGain();
@@ -330,13 +333,14 @@ let lastEvalCents = 0;
 function evalTake(buf) {
   if (!buf || target == null) return false;
   const tf = sampFreq[target] || hz(target); if (!tf) return false;
+  takeTrace = [];
   const N = 2048, hop = 1024, data = buf.getChannelData(0);
   const voiced = [];
   for (let s = 0; s + N <= data.length; s += hop) {
     let r2 = 0; for (let i = 0; i < N; i++) { const v = data[s + i]; r2 += v * v; }
     if (Math.sqrt(r2 / N) < 0.004) continue;
     const f0 = yin(data.slice(s, s + N), ac.sampleRate);
-    if (f0 > 0) voiced.push(f0);
+    if (f0 > 0) { voiced.push(f0); takeTrace.push({ t: (s / ac.sampleRate) * 1000, midi: 12 * Math.log2(f0 / 440) + 69 }); }
   }
   if (!voiced.length) return false;
   const settled = voiced.slice(Math.floor(voiced.length * 0.6));
@@ -396,11 +400,12 @@ async function runTurn() {
     updateSave();
   }
   phase = 'playback';
+  trace = [];
   fb('Your take…', '');
-  await playTake(); if (!alive()) return;
-  // Judge AFTER playback, never live during rec: ding + flash + pip only here.
-  const ok = evalTake(takeBuf);
+  const ok = evalTake(takeBuf);   // v27: judged pre-playback so the blue trace can follow the take
   failFade = !ok;
+  await playTake(); if (!alive()) return;
+  // Judge reward AFTER playback: ding + flash + pip here (the live ding is the ramp ding).
   if (ok) { ding(); flashUntil = performance.now() + 1000; hits++; setPips(); }
   await sleep(1200); if (!alive()) return;          // brief listen pause, then the reference sooner
   if (hits >= NEED) {
@@ -448,7 +453,7 @@ function loop() {
     // turn loop stays snappy instead of paying 6s record + 6s playback per round.
     if (phase === 'rec') {
       if (r < 0.004) loop._silMs = (loop._silMs || 0) + 60; else loop._silMs = 0;
-      if (loop._silMs >= 2000 && now - recStart > 2500 && recEarly) { const f = recEarly; recEarly = null; f(); }
+      if ((loop._silMs >= 2000 || loop._endRec) && now - recStart > 2500 && recEarly) { const f = recEarly; recEarly = null; loop._endRec = false; f(); }
     }
     const bars = Math.min(5, Math.round(r * 25));
     $('lvl').textContent = 'mic ' + '▮'.repeat(bars) + '▯'.repeat(5 - bars);
@@ -477,10 +482,17 @@ function loop() {
     // the same ramp running (a judged miss fades it out) so the band lives through the take.
     const gdt = now - (loop._glow || now); loop._glow = now;
     const gfade = gdt * (GLOW_CAP / 1500);   // full-bright → dark in ~1.5s
+    const prevGlow = holdGlow;
     if (phase === 'rec') {
       holdGlow = onPitch ? Math.min(holdGlow + gdt, GLOW_CAP) : Math.max(0, holdGlow - gfade);
     } else if (phase === 'playback') {
       holdGlow = failFade ? Math.max(0, holdGlow - gfade) : Math.min(holdGlow + gdt, GLOW_CAP);
+    }
+    // v27: ding + flash the moment the ramp fills (rec or playback); re-arms on any drop,
+    // so going flat and coming back dings again. In rec, the ding also ends the take early.
+    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP) {
+      ding(); flashUntil = performance.now() + 1000;
+      if (phase === 'rec') loop._endRec = true;  // dinged → playback now (calibrate later)
     }
     loop._last = now;
   }
@@ -541,6 +553,21 @@ function draw() {
     const p = trace[trace.length - 1];
     ctx.fillStyle = '#6ec1ff';
     ctx.beginPath(); ctx.arc(rollX + rollW, Math.max(2, Math.min(H - 2, yOf(p.midi))), 5, 0, 7); ctx.fill();
+  }
+  // v27: blue line follows the playback recording, point by point as it sounds
+  if (phase === 'playback' && takeTrace.length) {
+    const elapsed = now - playStartMs;
+    ctx.strokeStyle = '#6ec1ff'; ctx.lineWidth = 2.5; ctx.beginPath();
+    let started2 = false;
+    for (const p of takeTrace) {
+      if (p.t > elapsed) break;
+      const age = elapsed - p.t;
+      if (age > win) continue;
+      const x = rollX + rollW - (age / win) * rollW;
+      const y = Math.max(2, Math.min(H - 2, yOf(p.midi)));
+      if (!started2) { ctx.moveTo(x, y); started2 = true; } else ctx.lineTo(x, y);
+    }
+    if (started2) ctx.stroke();
   }
 }
 window.addEventListener('resize', draw);
