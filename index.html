@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v14</span>
+  <span id="build">v15</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -95,6 +95,8 @@ let lastTakeUrl = null;
 let turnToken = 0;
 let flashUntil = 0;                   // visual reward: target band flashes while this is in the future
 let winCents = [];                   // median smoothing window for cents
+let sampFreq = {};                   // measured fundamental per sample, so cents aim at the piano you hear, not ideal ET
+let lastF = 0;
 let trim = parseInt(localStorage.getItem('pmTrim') || '0', 10) || 0;   // user ear-trim, persisted
 let calCents = trim;
 const TOL = 50;                      // cents vicinity
@@ -186,6 +188,11 @@ async function playNote(m) {
       const r = await fetch('samples/p' + m + '.wav');
       if (!r.ok) throw 0;
       sampCache[m] = await ac.decodeAudioData(await r.arrayBuffer());
+      if (!sampFreq[m]) {   // measure this sample's true fundamental once; cents aim at it
+        const d0c = sampCache[m].getChannelData(0);
+        const ff = yin(d0c.subarray(6615, 8663), ac.sampleRate);
+        if (ff > 0) sampFreq[m] = ff;
+      }
     }
     const s = ac.createBufferSource(); s.buffer = sampCache[m];
     const d0 = sampCache[m].getChannelData(0);
@@ -233,7 +240,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v14';
+const BUILD = 'v15';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -373,12 +380,13 @@ function loop() {
     let midi = null;
     if (r > 0.004) {
       const f = yin(buf, ac.sampleRate);
-      if (f > 0) midi = 12 * Math.log2(f / 440) + 69;
+      if (f > 0) { midi = 12 * Math.log2(f / 440) + 69; lastF = f; }
     }
     if (midi != null && midi > LO - 3 && midi < HI + 3) {
       trace.push({ t: now - traceStart, midi });
       if (trace.length > 600) trace.shift();
-      winCents.push((midi - target) * 100 - calCents); if (winCents.length > 10) winCents.shift();
+      winCents.push(1200 * Math.log2(lastF / (sampFreq[target] || hz(target))) - calCents);
+      if (winCents.length > 10) winCents.shift();
       const sc = [...winCents].sort((a, b) => a - b);
       const cents = sc[Math.floor(sc.length / 2)];   // median: vibrato wiggle reads as the sung center, not the trough
       if (Math.abs(cents) <= TOL) {
