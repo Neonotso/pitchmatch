@@ -17,7 +17,7 @@
   header { padding:10px 14px 4px; display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
   header h1 { font-size:18px; margin:0; }
   header .sub { color:var(--dim); font-size:13px; }
-  #wrap { padding:8px 10px 90px; }
+  #wrap { padding:8px 10px 150px; }
   canvas { width:100%; height:62vh; min-height:340px; background:var(--panel); border-radius:12px; display:block; touch-action:none; }
   #bar { position:fixed; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, var(--bg) 30%); display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
   button { flex:1 1 30%; min-width:100px; max-width:220px; padding:14px 8px; font-size:16px; font-weight:600; color:var(--ink); background:#24303c; border:1px solid #33424f; border-radius:12px; }
@@ -37,8 +37,9 @@
   #fb.ok { color:var(--green); }
   #fb.bad { color:var(--red); }
   a#dl { color:var(--gold); }
-  #bar2 { display:flex; gap:8px; justify-content:center; align-items:center; padding:6px 10px 2px; }
-  .mini { background:#1a2129; color:#e8eef4; border:1px solid #3d4c5a; border-radius:10px; padding:8px 12px; font-size:14px; }
+  #bar2 { position:fixed; left:0; right:0; bottom:calc(78px + env(safe-area-inset-bottom)); display:flex; gap:8px; justify-content:center; align-items:center; padding:4px 10px; pointer-events:none; z-index:5; }
+  #bar2 > * { pointer-events:auto; }
+  .mini { flex:0 0 auto; min-width:0; max-width:none; background:#1a2129; color:#e8eef4; border:1px solid #3d4c5a; border-radius:10px; padding:8px 12px; font-size:14px; font-weight:400; }
   .mini.lbl { border-color:transparent; color:#8fa1b3; }
   a#dl.mini { text-decoration:none; color:var(--gold); }
 </style>
@@ -48,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v13</span>
+  <span id="build">v14</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -232,7 +233,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v13';
+const BUILD = 'v14';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
