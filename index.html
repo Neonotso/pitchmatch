@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v21</span>
+  <span id="build">v22</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -81,6 +81,7 @@ let traceStart = 0;
 let rec = null, recChunks = [], recOn = false;
 let running = false;
 let playEnd = 0;                      // playback bleed guard: detector sleeps until this +250ms
+let bleedUntil = 0;                   // capture bleed guard: mic writes silence while the reference note sounds
 let hits = 0, hitDone = false;        // matched sings toward the gate; hitDone locks one match
 const NEED = 3;                       // correct sings required before the gate opens
 let lastRefPlay = 0;                  // ear anchor: reference note re-plays every 10s
@@ -126,7 +127,7 @@ async function ensureAudio() {
     const inp = e.inputBuffer.getChannelData(0);
     for (let i = 0; i < inp.length; i++) { ring[(ringPos + i) & 8191] = inp[i]; }
     ringPos = (ringPos + inp.length) & 8191;
-    if (capturing) capChunks.push(new Float32Array(inp));
+    if (capturing) capChunks.push(performance.now() < bleedUntil ? new Float32Array(inp.length) : new Float32Array(inp));
   };
   src.connect(micGain);
   micGain.connect(analyser); micGain.connect(capNode);
@@ -178,6 +179,7 @@ async function playNote(m) {
   lastRefPlay = performance.now();    // sync, before any await: guards the 10s re-play timer
   await ensureAudio();
   playEnd = performance.now() + 1400;  // speaker->mic bleed must not count as a match
+  bleedUntil = performance.now() + 1700;  // ...and must not land in the saved take either
   loop._last = 0;                      // hold timer starts fresh after playback
   hitDone = false;                     // a fresh playback re-arms the next match
   const t0 = ac.currentTime + 0.02;
@@ -239,7 +241,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v21';
+const BUILD = 'v22';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -333,7 +335,7 @@ async function runTurn() {
   capturing = true;
   let recDone;
   const recPromise = new Promise(res => { recDone = res; recEarly = res; });
-  await Promise.race([sleep(4000), recPromise]);
+  await Promise.race([sleep(6000), recPromise]);
   capturing = false; recEarly = null;
   if (!alive()) return;
   let len = 0; for (const c of capChunks) len += c.length;
@@ -448,7 +450,7 @@ function loop() {
         holdMs = 0; hitDone = false;
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
       }
-      if (hitDone && capturing && now - recStart > 1200 && recEarly) { const f = recEarly; recEarly = null; f(); }   // matched: close the clip early
+      if (hitDone && capturing && now - recStart > 1200 && recEarly) { /* removed v22: early-close truncated the take at first round clear; the full window is always recorded now */ }
     }
     loop._last = now;
   }
