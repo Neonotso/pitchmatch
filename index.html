@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v23</span>
+  <span id="build">v24</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -75,14 +75,14 @@ const hz = m => 440 * Math.pow(2, (m - 69) / 12);
 let ac = null, micStream = null, analyser = null, buf = null;
 let target = null;                   // midi number (float-free; integer)
 let cleared = false;                 // match held long enough -> next enabled
-let holdMs = 0, lastWin = 0;
+let lastWin = 0;
 let trace = [];                      // {t, midi} live pitch points
 let traceStart = 0;
 let rec = null, recChunks = [], recOn = false;
 let running = false;
 let playEnd = 0;                      // playback bleed guard: detector sleeps until this +250ms
 let bleedUntil = 0;                   // capture bleed guard: mic writes silence while the reference note sounds
-let hits = 0, hitDone = false;        // matched sings toward the gate; hitDone locks one match
+let hits = 0;                      // correct takes judged after playback, toward the gate
 const NEED = 3;                       // correct sings required before the gate opens
 let lastRefPlay = 0;                  // ear anchor: reference note re-plays every 10s
 let phase = 'idle';                   // idle|ref|rec|playback|gate — turn-based loop state
@@ -181,7 +181,6 @@ async function playNote(m) {
   playEnd = performance.now() + 1400;  // speaker->mic bleed must not count as a match
   bleedUntil = performance.now() + 1700;  // ...and must not land in the saved take either
   loop._last = 0;                      // hold timer starts fresh after playback
-  hitDone = false;                     // a fresh playback re-arms the next match
   const t0 = ac.currentTime + 0.02;
   const g = ac.createGain(); g.connect(ac.destination);
   g.gain.setValueAtTime(0, t0);
@@ -241,7 +240,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v23';
+const BUILD = 'v24';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -322,6 +321,28 @@ function ding() {   // little two-note reward chime (E6 → A6) for a correct ta
     o.start(t0 + dt); o.stop(t0 + dt + 0.75);
   });
 }
+let lastEvalCents = 0;
+// Sequential judge (v24): the take is evaluated AFTER playback, offline from the
+// recorded buffer — settled pitch = median f0 over the last 40% of voiced windows
+// (attack slide excluded), compared to the sample's measured fundamental ±TOL.
+function evalTake(buf) {
+  if (!buf || target == null) return false;
+  const tf = sampFreq[target] || hz(target); if (!tf) return false;
+  const N = 2048, hop = 1024, data = buf.getChannelData(0);
+  const voiced = [];
+  for (let s = 0; s + N <= data.length; s += hop) {
+    let r2 = 0; for (let i = 0; i < N; i++) { const v = data[s + i]; r2 += v * v; }
+    if (Math.sqrt(r2 / N) < 0.004) continue;
+    const f0 = yin(data.slice(s, s + N), ac.sampleRate);
+    if (f0 > 0) voiced.push(f0);
+  }
+  if (!voiced.length) return false;
+  const settled = voiced.slice(Math.floor(voiced.length * 0.6));
+  const med = settled.slice().sort((a, b) => a - b)[settled.length >> 1];
+  lastEvalCents = 1200 * Math.log2(med / tf);
+  return Math.abs(lastEvalCents) <= TOL;
+}
+
 async function runTurn() {
   const my = ++turnToken;
   const alive = () => turnToken === my && target != null;
@@ -329,7 +350,7 @@ async function runTurn() {
   playNote(target);
   await sleep(1700); if (!alive()) return;
   phase = 'rec';
-  hitDone = false; holdMs = 0; winCents = [];
+  winCents = [];
   fb('Recording your take — sing ' + nm(target) + '…', '');
   capChunks = []; recMaxRms = 0; recStart = performance.now();
   capturing = true; loop._silMs = 0;
@@ -371,11 +392,12 @@ async function runTurn() {
     if (arr.length > 12) arr.shift();
     updateSave();
   }
-  const nailed = hitDone;
   phase = 'playback';
   fb('Your take…', '');
   await playTake(); if (!alive()) return;
-  if (nailed) { ding(); flashUntil = performance.now() + 1000; }   // audio + visual reward at the same moment
+  // Judge AFTER playback, never live during rec: ding + flash + pip only here.
+  const ok = evalTake(takeBuf);
+  if (ok) { ding(); flashUntil = performance.now() + 1000; hits++; setPips(); }
   await sleep(1200); if (!alive()) return;          // brief listen pause, then the reference sooner
   if (hits >= NEED) {
     phase = 'gate'; cleared = true; setPips();
@@ -383,7 +405,8 @@ async function runTurn() {
     fb('Round ' + NEED + ' of ' + NEED + ' ✓ — GATE OPEN. Tap 🎵 New note.', 'ok');
     return;
   }
-  fb(nailed ? 'Round ' + hits + ' of ' + NEED + ' ✓ — the note again.' : 'Not quite — the note again.', nailed ? 'ok' : '');
+  fb(ok ? 'Round ' + hits + ' of ' + NEED + ' ✓ — the note again.'
+        : 'Not quite (' + (lastEvalCents >= 0 ? '+' : '') + Math.round(lastEvalCents) + '¢ off) — the note again.', ok ? 'ok' : '');
   await sleep(300); if (!alive()) return;
   runTurn();
 }
@@ -438,26 +461,11 @@ function loop() {
       const sc = [...winCents].sort((a, b) => a - b);
       const cents = sc[Math.floor(sc.length / 2)];   // median: vibrato wiggle reads as the sung center, not the trough
       if (Math.abs(cents) <= TOL) {
-        holdMs += now - (loop._last || now);
-        if (holdMs >= HOLD && !hitDone) {
-          hitDone = true; hits++; holdMs = 0;
-          setPips();
-          if (hits >= NEED) {
-            cleared = true;
-            setPips();
-            $('noteBtn').disabled = false; $('noteBtn').classList.add('ready');
-            fb('Round ' + NEED + ' of ' + NEED + ' ✓ — GATE OPEN. Tap 🎵 New note.', 'ok');
-          } else {
-            fb('Round ' + hits + ' of ' + NEED + ' ✓ — ' + (hits === NEED - 1 ? 'last one!' : 'the note again…'), 'ok');
-            const m2 = target;
-            setTimeout(() => { if (target === m2) playNote(m2); }, 900);   // auto-replay: play → sing → play → sing
-          }
-        } else if (!cleared && !hitDone) fb('Holding… ' + Math.round(holdMs / 100) / 10 + 's  (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢)  round ' + hits + ' of ' + NEED, '');
+        // Feedback only (v24): rounds are judged after playback, never live here.
+        if (!cleared) fb('On pitch (' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢) — finish the note; judged after playback', '');
       } else {
-        holdMs = 0; hitDone = false;
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
       }
-      if (hitDone && capturing && now - recStart > 1200 && recEarly) { /* removed v22: early-close truncated the take at first round clear; the full window is always recorded now */ }
     }
     loop._last = now;
   }
