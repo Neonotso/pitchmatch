@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v32</span>
+  <span id="build">v33</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -246,7 +246,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v32';
+const BUILD = 'v33';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -363,7 +363,9 @@ function evalTake(buf) {
     prevT = p.t;
   }
   holdBestMs = best;
-  return best >= GLOW_CAP;
+  // v33: 60ms grace at the fill line — live ramp integrates per frame, the judge per
+  // contour point; without grace a fill can ding live and then judge as 1996/2000.
+  return best >= GLOW_CAP - 60;
 }
 
 async function runTurn() {
