@@ -42,6 +42,8 @@
   .mini { flex:0 0 auto; min-width:0; max-width:none; background:#1a2129; color:#e8eef4; border:1px solid #3d4c5a; border-radius:10px; padding:8px 12px; font-size:14px; font-weight:400; }
   .mini.lbl { border-color:transparent; color:#8fa1b3; }
   a#dl.mini { text-decoration:none; color:var(--gold); }
+  #takeChips { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; }
+  button.take.sel { border-color:var(--gold); color:var(--gold); }
 </style>
 </head>
 <body>
@@ -49,7 +51,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v19</span>
+  <span id="build">v20</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -65,6 +67,8 @@
   <span id="trimLbl" class="mini lbl">trim +0¢</span>
   <button id="trimUp" class="mini">+5¢</button>
   <a id="dl" class="mini" style="display:none">⬇ Save take</a>
+  <span id="takeChips"></span>
+  <button id="saveAll" class="mini" style="display:none">⬇ All takes</button>
 </div>
 <script>
 'use strict';
@@ -92,6 +96,8 @@ let recStart = 0, recMaxRms = 0;
 let capNode = null, capChunks = [], capturing = false, takeBuf = null, recEarly = null;
 let takePeak = 0, sinkNode = null, micGain = null;
 let lastTakeUrl = null;
+let takesByNote = {};                  // note -> [{buf, peak, cents, url, t}] — every take this session, not just the last
+let takeSel = {};                      // note -> selected take index for save/play
 let turnToken = 0;
 let flashUntil = 0;                   // visual reward: target band flashes while this is in the future
 let winCents = [];                   // median smoothing window for cents
@@ -225,6 +231,7 @@ function newTarget() {
   $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready');
   $('sameBtn').disabled = false;
   setPips();
+  renderTakes();
   fb('Sing ' + nm(m) + ' — ' + NEED + ' rounds to open the gate.', '');
   runTurn();
 }
@@ -247,7 +254,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v19';
+const BUILD = 'v20';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -284,6 +291,41 @@ async function playTake() {
   s.start();
   await new Promise(res => { s.onended = res; setTimeout(res, 9000); });
 }
+function renderTakes() {
+  const box = $('takeChips'); box.innerHTML = '';
+  if (target == null) { $('saveAll').style.display = 'none'; return; }
+  const nk = nm(target);
+  const arr = takesByNote[nk] || [];
+  if (takeSel[nk] == null || takeSel[nk] >= arr.length) takeSel[nk] = arr.length - 1;
+  arr.forEach((tk, i) => {
+    const b = document.createElement('button');
+    b.className = 'mini take' + (i === takeSel[nk] ? ' sel' : '');
+    b.textContent = 'T' + (i + 1) + ' ' + (tk.cents >= 0 ? '+' : '') + tk.cents.toFixed(0) + '¢';
+    b.addEventListener('click', () => {
+      takeSel[nk] = i;
+      takeBuf = tk.buf; takePeak = tk.peak;
+      renderTakes(); playTake();
+    });
+    box.appendChild(b);
+  });
+  $('saveAll').style.display = arr.length > 1 ? 'inline-block' : 'none';
+  if (arr.length) {
+    const sel = arr[Math.max(0, takeSel[nk])];
+    const a = $('dl');
+    a.style.display = 'inline-block'; a.href = sel.url;
+    a.download = 'pitchmatch-' + nk + '-take' + (takeSel[nk] + 1) + '.wav';
+  }
+}
+$('saveAll').addEventListener('click', async () => {
+  const nk = nm(target); const arr = takesByNote[nk] || [];
+  for (let i = 0; i < arr.length; i++) {
+    const a = document.createElement('a');
+    a.href = arr[i].url; a.download = 'pitchmatch-' + nk + '-take' + (i + 1) + '.wav';
+    document.body.appendChild(a); a.click(); a.remove();
+    await sleep(400);
+  }
+  fb('Saved ' + arr.length + ' takes for ' + nk + ' — check Downloads.', 'ok');
+});
 function ding() {   // little two-note reward chime (E6 → A6) for a correct take
   if (!ac) return;
   const t0 = ac.currentTime;
@@ -336,6 +378,17 @@ async function runTurn() {
     fb('That take was silent — the note again.', 'bad');
     await sleep(800); if (!alive()) return;
     runTurn(); return;
+  }
+  {                                  // keep EVERY take for this note, not just the most recent
+    const nk = nm(target);
+    const flat = new Float32Array(len); let o2 = 0;
+    for (const c of capChunks) { flat.set(c, o2); o2 += c.length; }
+    const centsNow = winCents.length ? winCents.slice().sort((a, b) => a - b)[winCents.length >> 1] : 0;
+    const arr = (takesByNote[nk] = takesByNote[nk] || []);
+    arr.push({ buf: flat, peak: recMaxRms, cents: centsNow, url: lastTakeUrl, t: new Date() });
+    if (arr.length > 12) { const old = arr.shift(); URL.revokeObjectURL(old.url); }
+    takeSel[nk] = arr.length - 1;
+    renderTakes();
   }
   const nailed = hitDone;
   phase = 'playback';
