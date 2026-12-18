@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v30</span>
+  <span id="build">v31</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -76,6 +76,7 @@ let cleared = false;                 // match held long enough -> next enabled
 let lastWin = 0;
 let holdGlow = 0;                   // v25: ms held on pitch this take — drives the target band brightening
 let onPitch = false;                // v26: per-frame flag for the glow ramp/fade
+let playbackDinged = false;         // v31: at most ONE ramp ding per playback
 let trace = [];                      // {t, midi} live pitch points
 let takeTrace = [];                  // v27: pitch contour of the recorded take, drawn during playback
 let playStartMs = 0;                 // v27: playback clock for the take trace
@@ -243,7 +244,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v30';
+const BUILD = 'v31';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -408,7 +409,7 @@ async function runTurn() {
   }
   phase = 'playback';
   trace = [];
-  holdGlow = 0; loop._glow = performance.now();   // v30: playback imitates rec — band starts at zero
+  holdGlow = 0; loop._glow = performance.now(); playbackDinged = false;   // v30/v31: playback imitates rec from zero
   fb('Your take…', '');
   const ok = evalTake(takeBuf);   // v27: judged pre-playback so the blue trace can follow the take
   await playTake(); if (!alive()) return;
@@ -497,18 +498,21 @@ function loop() {
       // v28: glow follows the PLAYED-BACK pitch (takeTrace at the playback clock) with the
       // same ramp/fade rules as rec — playback dings only when the take itself was on pitch.
       const e = now - playStartMs;
-      let curM = null;
-      for (let i = takeTrace.length - 1; i >= 0; i--) { if (takeTrace[i].t <= e) { curM = takeTrace[i].midi; break; } }
+      let curM = null, curT = 0;
+      for (let i = takeTrace.length - 1; i >= 0; i--) { if (takeTrace[i].t <= e) { curM = takeTrace[i].midi; curT = takeTrace[i].t; break; } }
       const tf = sampFreq[target] || hz(target);
-      onPitch = curM != null && tf > 0 &&
+      // v31: expire the contour — past the last voiced point (or a gap) nothing is
+      // sounding, so the ramp must fade like it does on live silence.
+      onPitch = curM != null && tf > 0 && (e - curT) < 300 &&
         Math.abs(100 * (curM - 69) + 1200 * Math.log2(440 / tf)) <= TOL;
       holdGlow = onPitch ? Math.min(holdGlow + gdt, GLOW_CAP) : Math.max(0, holdGlow - gfade);
     }
     // v27: ding + flash the moment the ramp fills (rec or playback); re-arms on any drop,
     // so going flat and coming back dings again. In rec, the ding also ends the take early.
-    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP) {
+    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP && !(phase === 'playback' && playbackDinged)) {
       ding(); flashUntil = performance.now() + 1000;
-      if (phase === 'rec') loop._endRec = true;  // dinged → playback now (calibrate later)
+      if (phase === 'rec') loop._endRec = true;  // dinged → playback now
+      else playbackDinged = true;                // v31: one ding per playback, never two
     }
   loop._last = now;
   draw();
