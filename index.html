@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v28</span>
+  <span id="build">v29</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -100,7 +100,7 @@ let sampFreq = {};                   // measured fundamental per sample, so cent
 let lastF = 0;
 let ring = null, ringPos = 0;        // rolling 8192-sample mic ring for harmonic-stack refinement
 const TOL = 50;                      // cents vicinity
-const GLOW_CAP = 3000;               // v28: ms of on-pitch hold for full brightness + ding (3s is realistic inside a 6s take)
+const GLOW_CAP = 2000;               // v29: ms of on-pitch hold for full brightness + ding (2s per Ryan)
 const HOLD = 800;                    // ms to clear (a nailed take counts even with a slightly short hold)
 
 const $ = id => document.getElementById(id);
@@ -243,7 +243,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v28';
+const BUILD = 'v29';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -404,7 +404,7 @@ async function runTurn() {
   const ok = evalTake(takeBuf);   // v27: judged pre-playback so the blue trace can follow the take
   await playTake(); if (!alive()) return;
   // Judge reward AFTER playback: ding + flash + pip here (the live ding is the ramp ding).
-  if (ok) { ding(); flashUntil = performance.now() + 1000; hits++; setPips(); }
+  if (ok) { flashUntil = performance.now() + 1000; hits++; setPips(); }   // v29: no judge ding — ding is ramp-only, same rule both phases
   await sleep(1200); if (!alive()) return;          // brief listen pause, then the reference sooner
   if (hits >= NEED) {
     phase = 'gate'; cleared = true; setPips();
@@ -476,9 +476,10 @@ function loop() {
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
       }
     }
-    // v26: frame-level glow — rec ramps on pitch and FADES off-pitch; playback keeps
-    // the same ramp running (a judged miss fades it out) so the band lives through the take.
-    const gdt = now - (loop._glow || now); loop._glow = now;
+  }
+  // v29: frame-level glow — runs in rec AND playback (v26-v28 accidentally trapped this
+  // chain inside the rec-only guard, so the band never changed during playback).
+  const gdt = now - (loop._glow || now); loop._glow = now;
     const gfade = gdt * (GLOW_CAP / 1500);   // full-bright → dark in ~1.5s
     const prevGlow = holdGlow;
     if (phase === 'rec') {
@@ -500,8 +501,7 @@ function loop() {
       ding(); flashUntil = performance.now() + 1000;
       if (phase === 'rec') loop._endRec = true;  // dinged → playback now (calibrate later)
     }
-    loop._last = now;
-  }
+  loop._last = now;
   draw();
 }
 
