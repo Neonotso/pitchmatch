@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v27</span>
+  <span id="build">v28</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -75,7 +75,6 @@ let target = null;                   // midi number (float-free; integer)
 let cleared = false;                 // match held long enough -> next enabled
 let lastWin = 0;
 let holdGlow = 0;                   // v25: ms held on pitch this take — drives the target band brightening
-let failFade = false;               // v26: judged miss → glow fades out instead of staying bright
 let onPitch = false;                // v26: per-frame flag for the glow ramp/fade
 let trace = [];                      // {t, midi} live pitch points
 let takeTrace = [];                  // v27: pitch contour of the recorded take, drawn during playback
@@ -101,7 +100,7 @@ let sampFreq = {};                   // measured fundamental per sample, so cent
 let lastF = 0;
 let ring = null, ringPos = 0;        // rolling 8192-sample mic ring for harmonic-stack refinement
 const TOL = 50;                      // cents vicinity
-const GLOW_CAP = 5000;               // v26: ms of on-pitch hold for full band brightness (ramp slower than a take)
+const GLOW_CAP = 3000;               // v28: ms of on-pitch hold for full brightness + ding (3s is realistic inside a 6s take)
 const HOLD = 800;                    // ms to clear (a nailed take counts even with a slightly short hold)
 
 const $ = id => document.getElementById(id);
@@ -244,7 +243,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v27';
+const BUILD = 'v28';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -357,7 +356,7 @@ async function runTurn() {
   await sleep(1700); if (!alive()) return;
   phase = 'rec';
   winCents = [];
-  holdGlow = 0; failFade = false; loop._glow = performance.now();
+  holdGlow = 0; loop._glow = performance.now();
   fb('Recording your take — sing ' + nm(target) + '…', '');
   capChunks = []; recMaxRms = 0; recStart = performance.now();
   capturing = true; loop._silMs = 0;
@@ -403,7 +402,6 @@ async function runTurn() {
   trace = [];
   fb('Your take…', '');
   const ok = evalTake(takeBuf);   // v27: judged pre-playback so the blue trace can follow the take
-  failFade = !ok;
   await playTake(); if (!alive()) return;
   // Judge reward AFTER playback: ding + flash + pip here (the live ding is the ramp ding).
   if (ok) { ding(); flashUntil = performance.now() + 1000; hits++; setPips(); }
@@ -486,7 +484,15 @@ function loop() {
     if (phase === 'rec') {
       holdGlow = onPitch ? Math.min(holdGlow + gdt, GLOW_CAP) : Math.max(0, holdGlow - gfade);
     } else if (phase === 'playback') {
-      holdGlow = failFade ? Math.max(0, holdGlow - gfade) : Math.min(holdGlow + gdt, GLOW_CAP);
+      // v28: glow follows the PLAYED-BACK pitch (takeTrace at the playback clock) with the
+      // same ramp/fade rules as rec — playback dings only when the take itself was on pitch.
+      const e = now - playStartMs;
+      let curM = null;
+      for (let i = takeTrace.length - 1; i >= 0; i--) { if (takeTrace[i].t <= e) { curM = takeTrace[i].midi; break; } }
+      const tf = sampFreq[target] || hz(target);
+      onPitch = curM != null && tf > 0 &&
+        Math.abs(100 * (curM - 69) + 1200 * Math.log2(440 / tf)) <= TOL;
+      holdGlow = onPitch ? Math.min(holdGlow + gdt, GLOW_CAP) : Math.max(0, holdGlow - gfade);
     }
     // v27: ding + flash the moment the ramp fills (rec or playback); re-arms on any drop,
     // so going flat and coming back dings again. In rec, the ding also ends the take early.
