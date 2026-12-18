@@ -81,6 +81,7 @@ let capNode = null, capChunks = [], capturing = false, takeBuf = null, recEarly 
 let takePeak = 0, sinkNode = null, micGain = null;
 let lastTakeUrl = null;
 let turnToken = 0;
+let flashUntil = 0;                   // visual reward: target band flashes while this is in the future
 const TOL = 50;                      // cents vicinity
 const HOLD = 800;                    // ms to clear (a nailed take counts even with a slightly short hold)
 
@@ -296,7 +297,7 @@ async function runTurn() {
   phase = 'playback';
   fb('Your take…', '');
   await playTake(); if (!alive()) return;
-  if (nailed) ding();                               // little reward chime right after a correct take
+  if (nailed) { ding(); flashUntil = performance.now() + 1000; }   // audio + visual reward at the same moment
   await sleep(1200); if (!alive()) return;          // brief listen pause, then the reference sooner
   if (hits >= NEED) {
     phase = 'gate'; cleared = true; setPips();
@@ -400,11 +401,13 @@ function draw() {
   }
   // target band
   if (target != null) {
-    ctx.fillStyle = cleared ? 'rgba(90,212,138,.28)' : 'rgba(245,197,66,.25)';
+    const ft = performance.now();
+    const flash = ft < flashUntil && Math.floor(ft / 110) % 2 === 0;   // blink white in sync with the ding
+    ctx.fillStyle = flash ? 'rgba(255,255,255,.85)' : (cleared ? 'rgba(90,212,138,.28)' : 'rgba(245,197,66,.25)');
     ctx.fillRect(rollX, yOf(target) - rowH / 2, rollW, rowH);
-    ctx.strokeStyle = cleared ? '#5ad48a' : '#f5c542'; ctx.lineWidth = 2;
+    ctx.strokeStyle = flash ? '#ffffff' : (cleared ? '#5ad48a' : '#f5c542'); ctx.lineWidth = flash ? 3 : 2;
     ctx.strokeRect(rollX + 1, yOf(target) - rowH / 2 + 1, rollW - 2, rowH - 2);
-    ctx.fillStyle = cleared ? '#5ad48a' : '#f5c542'; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'right';
+    ctx.fillStyle = flash ? '#ffffff' : (cleared ? '#5ad48a' : '#f5c542'); ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'right';
     ctx.fillText('aim ' + nm(target), W - 12, yOf(target));
   }
   // live trace (scrolling window, 8s)
