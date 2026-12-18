@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v34</span>
+  <span id="build">v35</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -247,7 +247,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v34';
+const BUILD = 'v35';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -378,6 +378,7 @@ async function runTurn() {
   phase = 'rec';
   winCents = [];
   holdGlow = 0; loop._glow = performance.now();
+  loop._det = performance.now();   // v35: rec ramp integrates on detection cadence, not per frame
   recDinged = false;
   fb('Recording your take — sing ' + nm(target) + '…', '');
   capChunks = []; recMaxRms = 0; recStart = performance.now();
@@ -500,15 +501,18 @@ function loop() {
         if (!cleared) fb('Hearing ' + nm(Math.round(midi)) + ' · target ' + nm(target) + ' · ' + (cents >= 0 ? '+' : '') + Math.round(cents) + '¢', 'bad');
       }
     }
+    // v35: rec ramp integrates here, on the 60ms detection cadence with fresh onPitch —
+    // the frame-level ramp carried onPitch stale up to 60ms between windows and banked
+    // phantom hold the judge never saw (the 1.8s-vs-ding discrepancy).
+    const gdt2 = now - (loop._det || now); loop._det = now;
+    holdGlow = onPitch ? Math.min(holdGlow + gdt2, GLOW_CAP) : Math.max(0, holdGlow - gdt2 * (GLOW_CAP / 1500));
   }
   // v29: frame-level glow — runs in rec AND playback (v26-v28 accidentally trapped this
   // chain inside the rec-only guard, so the band never changed during playback).
   const gdt = now - (loop._glow || now); loop._glow = now;
     const gfade = gdt * (GLOW_CAP / 1500);   // full-bright → dark in ~1.5s
     const prevGlow = holdGlow;
-    if (phase === 'rec') {
-      holdGlow = onPitch ? Math.min(holdGlow + gdt, GLOW_CAP) : Math.max(0, holdGlow - gfade);
-    } else if (phase === 'playback') {
+    if (phase === 'playback') {
       // v28: glow follows the PLAYED-BACK pitch (takeTrace at the playback clock) with the
       // same ramp/fade rules as rec — playback dings only when the take itself was on pitch.
       const e = now - playStartMs;
