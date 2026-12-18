@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v36</span>
+  <span id="build">v37</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -247,7 +247,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v36';
+const BUILD = 'v37';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -504,8 +504,10 @@ function loop() {
     }
     // v27: ding + flash the moment the ramp fills (rec or playback); re-arms on any drop,
     // so going flat and coming back dings again. In rec, the ding also ends the take early.
-    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP &&
-        !((phase === 'playback' && playbackDinged) || (phase === 'rec' && recDinged))) {
+    // v37: playback ding is an ECHO of the rec ding only — if rec never dinged, the
+    // replayed crossing stays silent, so "playback dinged but rec didn't" is impossible.
+    const canDing = phase === 'rec' ? !recDinged : (recDinged && !playbackDinged);
+    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP && canDing) {
       ding(); flashUntil = performance.now() + 1000;
       if (phase === 'rec') { loop._endRec = true; recDinged = true; }  // dinged → playback now; one ding per rec
       else playbackDinged = true;                // v31: one ding per playback, never two
