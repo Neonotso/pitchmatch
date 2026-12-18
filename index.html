@@ -218,7 +218,7 @@ function newTarget() {
   for (let m = LO; m <= HI; m++) pool.push(m);
   let m = pool[Math.floor(Math.random() * pool.length)];
   if (target === m && pool.length > 1) m = pool[(pool.indexOf(m) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
-  target = m; cleared = false; holdMs = 0; hits = 0; hitDone = false; trace = []; traceStart = performance.now();
+  target = m; cleared = false; hits = 0; trace = []; traceStart = performance.now();
   $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready');
   $('sameBtn').disabled = false;
   setPips();
