@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v33</span>
+  <span id="build">v34</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -77,6 +77,7 @@ let lastWin = 0;
 let holdGlow = 0;                   // v25: ms held on pitch this take — drives the target band brightening
 let onPitch = false;                // v26: per-frame flag for the glow ramp/fade
 let playbackDinged = false;         // v31: at most ONE ramp ding per playback
+let recDinged = false;              // v34: at most ONE ramp ding per recording (Ryan: forget multi-ding)
 let playCents = [];                 // v32: playback median window — mirrors rec's winCents pipeline
 let lastPlayWin = 0;
 let trace = [];                      // {t, midi} live pitch points
@@ -207,7 +208,7 @@ async function playNote(m) {
     const s = ac.createBufferSource(); s.buffer = sampCache[m];
     const d0 = sampCache[m].getChannelData(0);
     let pk = 0; for (let i = 0; i < d0.length; i++) { const a = Math.abs(d0[i]); if (a > pk) pk = a; }
-    const ng = ac.createGain(); ng.gain.value = pk > 0 ? Math.min(0.75 / pk, 4) : 1;   // Salamander renders quiet; normalize to match takes
+    const ng = ac.createGain(); ng.gain.value = pk > 0 ? Math.min(1.0 / pk, 6) : 1;   // v34: peak-match piano to playback (env 0.9 × 1/pk × pk = 0.9; was 0.75/4 ≈ 2.5dB low, ~7.6dB low in RMS)
     s.connect(ng); ng.connect(g); s.start(t0);
     return;
   } catch (e) { /* synth fallback */ }
@@ -246,7 +247,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v33';
+const BUILD = 'v34';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -377,6 +378,7 @@ async function runTurn() {
   phase = 'rec';
   winCents = [];
   holdGlow = 0; loop._glow = performance.now();
+  recDinged = false;
   fb('Recording your take — sing ' + nm(target) + '…', '');
   capChunks = []; recMaxRms = 0; recStart = performance.now();
   capturing = true; loop._silMs = 0;
@@ -529,9 +531,10 @@ function loop() {
     }
     // v27: ding + flash the moment the ramp fills (rec or playback); re-arms on any drop,
     // so going flat and coming back dings again. In rec, the ding also ends the take early.
-    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP && !(phase === 'playback' && playbackDinged)) {
+    if (holdGlow >= GLOW_CAP && prevGlow < GLOW_CAP &&
+        !((phase === 'playback' && playbackDinged) || (phase === 'rec' && recDinged))) {
       ding(); flashUntil = performance.now() + 1000;
-      if (phase === 'rec') loop._endRec = true;  // dinged → playback now
+      if (phase === 'rec') { loop._endRec = true; recDinged = true; }  // dinged → playback now; one ding per rec
       else playbackDinged = true;                // v31: one ding per playback, never two
     }
   loop._last = now;
