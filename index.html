@@ -49,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v17</span>
+  <span id="build">v18</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -270,7 +270,7 @@ $('rfBtn').addEventListener('click', async () => {
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v17';
+const BUILD = 'v18';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -351,7 +351,7 @@ async function runTurn() {
     if (lastTakeUrl) URL.revokeObjectURL(lastTakeUrl);
     lastTakeUrl = URL.createObjectURL(wavBlob(capChunks, ac.sampleRate, takePeak > 0 ? Math.min(0.9 / takePeak, 60) : 1));
     const a = $('dl'); a.style.display = 'inline-block'; a.href = lastTakeUrl;
-    a.textContent = '⬇ Save take'; a.download = 'pitchmatch-take.wav';
+    a.textContent = '⬇ Save take'; a.download = 'pitchmatch-' + nm(target) + '-take.wav';
     $('recBtn').disabled = false;
   }
   if (!alive()) return;
