@@ -42,8 +42,6 @@
   .mini { flex:0 0 auto; min-width:0; max-width:none; background:#1a2129; color:#e8eef4; border:1px solid #3d4c5a; border-radius:10px; padding:8px 12px; font-size:14px; font-weight:400; }
   .mini.lbl { border-color:transparent; color:#8fa1b3; }
   a#dl.mini { text-decoration:none; color:var(--gold); }
-  #takeChips { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; }
-  button.take.sel { border-color:var(--gold); color:var(--gold); }
 </style>
 </head>
 <body>
@@ -51,7 +49,7 @@
   <h1>PitchMatch</h1>
   <span class="sub">C3–C4 · sing the note, match it, hold ~1s</span>
   <button id="rfBtn" title="Hard refresh">⟳</button>
-  <span id="build">v20</span>
+  <span id="build">v21</span>
 </header>
 <div id="wrap"><canvas id="cv"></canvas>
 <div id="pips"><span class="pip"></span><span class="pip"></span><span class="pip"></span></div>
@@ -63,12 +61,7 @@
   <button id="recBtn" disabled>🔊 My take</button>
 </div>
 <div id="bar2">
-  <button id="trimDown" class="mini">−5¢</button>
-  <span id="trimLbl" class="mini lbl">trim +0¢</span>
-  <button id="trimUp" class="mini">+5¢</button>
   <a id="dl" class="mini" style="display:none">⬇ Save take</a>
-  <span id="takeChips"></span>
-  <button id="saveAll" class="mini" style="display:none">⬇ All takes</button>
 </div>
 <script>
 'use strict';
@@ -96,16 +89,13 @@ let recStart = 0, recMaxRms = 0;
 let capNode = null, capChunks = [], capturing = false, takeBuf = null, recEarly = null;
 let takePeak = 0, sinkNode = null, micGain = null;
 let lastTakeUrl = null;
-let takesByNote = {};                  // note -> [{buf, peak, cents, url, t}] — every take this session, not just the last
-let takeSel = {};                      // note -> selected take index for save/play
+let takesByNote = {};                  // note -> [{buf, peak, cents, t}] — every take this session, saved as ONE file per note
 let turnToken = 0;
 let flashUntil = 0;                   // visual reward: target band flashes while this is in the future
 let winCents = [];                   // median smoothing window for cents
 let sampFreq = {};                   // measured fundamental per sample, so cents aim at the piano you hear, not ideal ET
 let lastF = 0;
 let ring = null, ringPos = 0;        // rolling 8192-sample mic ring for harmonic-stack refinement
-let trim = parseInt(localStorage.getItem('pmTrim') || '0', 10) || 0;   // user ear-trim, persisted
-let calCents = trim;
 const TOL = 50;                      // cents vicinity
 const HOLD = 800;                    // ms to clear (a nailed take counts even with a slightly short hold)
 
@@ -231,7 +221,7 @@ function newTarget() {
   $('noteBtn').disabled = true; $('noteBtn').classList.remove('ready');
   $('sameBtn').disabled = false;
   setPips();
-  renderTakes();
+  updateSave();
   fb('Sing ' + nm(m) + ' — ' + NEED + ' rounds to open the gate.', '');
   runTurn();
 }
@@ -244,17 +234,12 @@ $('recBtn').addEventListener('click', () => {
   const pf = phase; phase = 'playback';
   playTake().then(() => { phase = pf; });
 });
-function saveTrim() { localStorage.setItem('pmTrim', String(trim)); calCents = trim; $('trimLbl').textContent = 'trim ' + (trim >= 0 ? '+' : '') + trim + '¢'; }
-$('trimDown').addEventListener('click', () => { trim = Math.max(-50, trim - 5); saveTrim(); });
-$('trimUp').addEventListener('click', () => { trim = Math.min(50, trim + 5); saveTrim(); });
-saveTrim();
-
 $('rfBtn').addEventListener('click', async () => {
   try { if ('caches' in window) { const ks = await caches.keys(); for (const k of ks) await caches.delete(k); } } catch (e) {}
   location.replace(location.pathname + '?v=' + Date.now());   // cache-bust: iOS standalone WebView ignores plain reloads
 });
 // self-heal: if the served copy is newer than this loaded one, reload onto it once per session
-const BUILD = 'v20';
+const BUILD = 'v21';
 (async () => {
   if (sessionStorage.getItem('pmUpd')) return;
   try {
@@ -272,12 +257,15 @@ function wavBlob(chunks, sr, scale) {
   const data = new Int16Array(len);
   let off = 0;
   for (const c of chunks) { for (let i = 0; i < c.length; i++) { let v = c[i] * (scale || 1); v = Math.max(-1, Math.min(1, v)); data[off++] = v < 0 ? v * 0x8000 : v * 0x7FFF; } }
+  return wav16(data, sr);
+}
+function wav16(data, sr) {
   const buf = new ArrayBuffer(44 + data.length * 2);
   const dv = new DataView(buf);
   const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
   ws(0, 'RIFF'); dv.setUint32(4, 36 + data.length * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
-  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
-  dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true); dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
   ws(36, 'data'); dv.setUint32(40, data.length * 2, true);
   new Int16Array(buf, 44).set(data);
   return new Blob([buf], { type: 'audio/wav' });
@@ -291,40 +279,33 @@ async function playTake() {
   s.start();
   await new Promise(res => { s.onended = res; setTimeout(res, 9000); });
 }
-function renderTakes() {
-  const box = $('takeChips'); box.innerHTML = '';
-  if (target == null) { $('saveAll').style.display = 'none'; return; }
-  const nk = nm(target);
-  const arr = takesByNote[nk] || [];
-  if (takeSel[nk] == null || takeSel[nk] >= arr.length) takeSel[nk] = arr.length - 1;
-  arr.forEach((tk, i) => {
-    const b = document.createElement('button');
-    b.className = 'mini take' + (i === takeSel[nk] ? ' sel' : '');
-    b.textContent = 'T' + (i + 1) + ' ' + (tk.cents >= 0 ? '+' : '') + tk.cents.toFixed(0) + '¢';
-    b.addEventListener('click', () => {
-      takeSel[nk] = i;
-      takeBuf = tk.buf; takePeak = tk.peak;
-      renderTakes(); playTake();
-    });
-    box.appendChild(b);
-  });
-  $('saveAll').style.display = arr.length > 1 ? 'inline-block' : 'none';
-  if (arr.length) {
-    const sel = arr[Math.max(0, takeSel[nk])];
-    const a = $('dl');
-    a.style.display = 'inline-block'; a.href = sel.url;
-    a.download = 'pitchmatch-' + nk + '-take' + (takeSel[nk] + 1) + '.wav';
-  }
+function updateSave() {
+  const a = $('dl');
+  if (target == null) { a.style.display = 'none'; return; }
+  const nk = nm(target); const n = (takesByNote[nk] || []).length;
+  a.style.display = n ? 'inline-block' : 'none';
+  a.textContent = '⬇ Save ' + nk + (n ? ' (' + n + ')' : '');
 }
-$('saveAll').addEventListener('click', async () => {
-  const nk = nm(target); const arr = takesByNote[nk] || [];
-  for (let i = 0; i < arr.length; i++) {
-    const a = document.createElement('a');
-    a.href = arr[i].url; a.download = 'pitchmatch-' + nk + '-take' + (i + 1) + '.wav';
-    document.body.appendChild(a); a.click(); a.remove();
-    await sleep(400);
+function concatTakesBlob(arr) {
+  const sr2 = ac.sampleRate; const gap = Math.round(0.6 * sr2);
+  let total = gap * (arr.length - 1); for (const tk of arr) total += tk.buf.length;
+  const data = new Int16Array(total); let off = 0;
+  for (const tk of arr) {
+    const sc = tk.peak > 0 ? Math.min(0.9 / tk.peak, 60) : 1;   // per-take normalize so quiet attempts stay audible
+    for (let j = 0; j < tk.buf.length; j++) { let v = tk.buf[j] * sc; v = Math.max(-1, Math.min(1, v)); data[off++] = v < 0 ? v * 0x8000 : v * 0x7FFF; }
+    off += gap;
   }
-  fb('Saved ' + arr.length + ' takes for ' + nk + ' — check Downloads.', 'ok');
+  return wav16(data, sr2);
+}
+$('dl').addEventListener('click', e => {
+  e.preventDefault();
+  const nk = nm(target); const arr = takesByNote[nk] || [];
+  if (!arr.length || !ac) return;
+  const url = URL.createObjectURL(concatTakesBlob(arr));
+  const t = document.createElement('a');
+  t.href = url; t.download = 'pitchmatch-' + nk + '-takes.wav';
+  document.body.appendChild(t); t.click(); t.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 8000);
 });
 function ding() {   // little two-note reward chime (E6 → A6) for a correct take
   if (!ac) return;
@@ -369,8 +350,7 @@ async function runTurn() {
   if (len > 0) {
     if (lastTakeUrl) URL.revokeObjectURL(lastTakeUrl);
     lastTakeUrl = URL.createObjectURL(wavBlob(capChunks, ac.sampleRate, takePeak > 0 ? Math.min(0.9 / takePeak, 60) : 1));
-    const a = $('dl'); a.style.display = 'inline-block'; a.href = lastTakeUrl;
-    a.textContent = '⬇ Save take'; a.download = 'pitchmatch-' + nm(target) + '-take.wav';
+    updateSave();
     $('recBtn').disabled = false;
   }
   if (!alive()) return;
@@ -379,16 +359,15 @@ async function runTurn() {
     await sleep(800); if (!alive()) return;
     runTurn(); return;
   }
-  {                                  // keep EVERY take for this note, not just the most recent
+  {                                  // keep EVERY take for this note; saved as ONE file per note
     const nk = nm(target);
     const flat = new Float32Array(len); let o2 = 0;
     for (const c of capChunks) { flat.set(c, o2); o2 += c.length; }
     const centsNow = winCents.length ? winCents.slice().sort((a, b) => a - b)[winCents.length >> 1] : 0;
     const arr = (takesByNote[nk] = takesByNote[nk] || []);
-    arr.push({ buf: flat, peak: recMaxRms, cents: centsNow, url: lastTakeUrl, t: new Date() });
-    if (arr.length > 12) { const old = arr.shift(); URL.revokeObjectURL(old.url); }
-    takeSel[nk] = arr.length - 1;
-    renderTakes();
+    arr.push({ buf: flat, peak: recMaxRms, cents: centsNow, t: new Date() });
+    if (arr.length > 12) arr.shift();
+    updateSave();
   }
   const nailed = hitDone;
   phase = 'playback';
@@ -445,7 +424,7 @@ function loop() {
     if (midi != null && midi > LO - 3 && midi < HI + 3) {
       trace.push({ t: now - traceStart, midi });
       if (trace.length > 600) trace.shift();
-      winCents.push(1200 * Math.log2(lastF / (sampFreq[target] || hz(target))) - calCents);
+      winCents.push(1200 * Math.log2(lastF / (sampFreq[target] || hz(target))));
       if (winCents.length > 10) winCents.shift();
       const sc = [...winCents].sort((a, b) => a - b);
       const cents = sc[Math.floor(sc.length / 2)];   // median: vibrato wiggle reads as the sung center, not the trough
